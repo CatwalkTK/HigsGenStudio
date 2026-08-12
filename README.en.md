@@ -98,35 +98,30 @@ A Final Cut-style non-linear editing layout.
 └────────────────────────────────────────────────────────┘
 ```
 
-### Left — Library
-Browse final videos, clips, character sheets, frames, audio and every document. Click to preview.
+### Director workspace
+A review-first workspace that guides the brief, story, characters, storyboard, generation and delivery
+as large stage cards. Characters and storyboards are reviewed and approved in context.
 
-### Centre — Preview
-Video player, image viewer, rendered Markdown, and history entries including the full prompt.
+### Editor workspace
+- **Left**: media, scenes, characters and generation history with full prompts
+- **Centre**: viewer with safe zones, grid, transport and timecode
+- **Right**: `Inspector / AI Director / Review`
+- **Bottom**: scene-native Magnetic Timeline (V1 / A1 / A2) plus a natural-language AI command bar
 
-### Right — AI activity
-- **Current state** (spinner while running, or which phase is waiting for approval)
-- **Workflow graph**: done = green check, awaiting approval = amber pulse, in progress = blue pulse
-  with a flowing connector
-- **Approval gates**: approve or send back characters and storyboards with written feedback
-- **Run pipeline**: cost estimate, copy the instruction, headless run, live log
-- **AI history**: owner (Claude 🧠 / Codex 🤖 / Higgsfield ⚡), credits spent, click for the full prompt
-
-### Bottom — Timeline (with editing)
-Built from the storyboard's shot breakdown. Clicking a clip seeks the preview to that cut, and the
-cut currently playing is highlighted.
+The storyboard is migrated into non-destructive `timeline.json v2` scene objects. Legacy `edits.json`
+settings are imported on first load.
 
 | Feature | Description |
 |---------|-------------|
-| **Retime** | 0.5x–2x speed (video and audio together) |
-| **Crop** | Crop by percentage on each edge, rescaled to the original resolution |
-| **Trim** | Adjust clip IN/OUT in 0.1-second steps |
-| **Mute** | Silence individual clips |
-| **Detach audio** | Extract the programme audio track as MP3 |
-| **Export** | Apply the edit with ffmpeg and write `out/<slug>_edit.mp4` |
+| **Scene duration** | Edge drag or numeric edit, ripple/roll, total-length lock, automatic interpolation/AI extension/regeneration strategy |
+| **Edit tools** | Select, Ripple, Roll, Blade, Slip, snapping, markers and Undo/Redo |
+| **Transform** | Position, scale, rotation, opacity and four-edge crop |
+| **Audio** | Waveforms, volume, pan, fades, mute, detach and AI stem-separation requests |
+| **AI editing** | Extend/regenerate a scene, continuity review, reframe and dialogue regeneration jobs |
+| **Export** | Apply transform, crop, retime and audio settings with ffmpeg to `out/<slug>_edit.mp4` |
 
-Edits are stored in `edits.json` (an EDL); clips show badges (✂ ⏩1.5x 🔇) and the resulting
-duration (`5s→3.3s`).
+AI jobs are stored in `_ui/ai-requests.json` for an MCP-enabled HIGSGEN agent to execute under
+the credit and approval guards.
 
 ---
 
@@ -230,7 +225,8 @@ HigsGenSutudio/
     ├── brief.md story.md characters.md storyboard.md shotlist.md
     ├── ledger.md / ledger.json      # generation ledger (job id, credits, full prompts)
     ├── approvals.json               # approval state (characters, storyboard)
-    ├── edits.json                   # timeline edits (EDL)
+    ├── timeline.json                # Studio 2 non-destructive scene timeline
+    ├── edits.json                   # legacy EDL, migrated on first load
     ├── meta.json                    # metadata for the UI
     ├── assets/{characters,frames,clips,audio}/
     └── out/                         # finished videos

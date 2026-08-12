@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir, readdir, stat, copyFile, rm } from 'node:fs/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,6 +15,7 @@ const TEMPLATES_DIR = path.join(ROOT, '.claude', 'skills', 'higsgen', 'templates
 const PUBLIC_DIR = path.join(UI_DIR, 'public');
 const BALANCE_FILE = path.join(ROOT, 'state', 'balance.json');
 const PORT = Number(process.env.PORT ?? 4649);
+const API_VERSION = 5;
 
 // エンジン定義（Higgsfield MCP の実モデル仕様に基づく。1 生成 = 1 本の動画）
 const ENGINES = {
@@ -71,6 +73,29 @@ const PHASES = [
   { key: 'shotlist', file: 'shotlist.md', label: 'Phase 4 ショットプロンプト' },
 ];
 
+const STORYBOARD_MODES = new Set(['text', 'image', 'both']);
+const STORYBOARD_MODE_LABELS = { text: '文字のみ', image: '画像のみ', both: '文字＋画像' };
+const STORYBOARD_IMAGE_FILES = [
+  'assets/frames/storyboard-sheet.png',
+  'assets/frames/storyboard-sheet.webp',
+  'assets/frames/storyboard-sheet.jpg',
+  'assets/frames/storyboard-sheet.jpeg',
+  'assets/frames/storyboard-sheet.svg',
+];
+
+const storyboardModeOf = (meta) => STORYBOARD_MODES.has(meta?.storyboardMode) ? meta.storyboardMode : 'text';
+const storyboardImageOf = (projectDir) => STORYBOARD_IMAGE_FILES.find((relative) => existsSync(path.join(projectDir, relative))) ?? null;
+const storyboardImageReady = async (projectDir) => {
+  const relative = storyboardImageOf(projectDir);
+  if (!relative) return false;
+  try {
+    const info = await stat(path.join(projectDir, relative));
+    return info.isFile() && info.size >= 512;
+  } catch {
+    return false;
+  }
+};
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -81,9 +106,19 @@ const MIME = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.svg': 'image/svg+xml; charset=utf-8',
   '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.m4v': 'video/x-m4v',
+  '.webm': 'video/webm',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
+};
+
+const UPLOAD_KINDS = {
+  background: { dir: 'backgrounds', extensions: ['.png', '.jpg', '.jpeg', '.webp'], maxBytes: 50 * 1024 * 1024 },
+  prop: { dir: 'props', extensions: ['.png', '.jpg', '.jpeg', '.webp'], maxBytes: 50 * 1024 * 1024 },
+  video: { dir: 'videos', extensions: ['.mp4', '.mov', '.m4v', '.webm'], maxBytes: 2 * 1024 * 1024 * 1024 },
 };
 
 // 実行中の headless ジョブ（slug → { proc, startedAt }）
@@ -136,6 +171,107 @@ const readJsonIfExists = async (p) => {
   }
 };
 
+const writeJson = (p, value) => writeFile(p, `${JSON.stringify(value, null, 2)}\n`, 'utf-8');
+
+const round3 = (value) => Math.round(Number(value) * 1000) / 1000;
+
+const parseStoryboardScenes = (text = '') => {
+  const blocks = text.split(/(?=^##\s+Cut\s*\d+)/gim).filter((block) => /^##\s+Cut\s*\d+/im.test(block));
+  let cursor = 0;
+  return blocks.map((block, index) => {
+    const number = Number(block.match(/^##\s+Cut\s*0*(\d+)/im)?.[1] ?? index + 1);
+    const duration = Number(block.match(/\|\s*秒数\s*\|\s*\*\*?\s*([\d.]+)/)?.[1] ?? block.match(/\|\s*秒数\s*\|\s*([\d.]+)/)?.[1] ?? 5);
+    const cell = (label) => (block.match(new RegExp(`\\|\\s*${label}[^|]*\\|\\s*([^|\\n]+)`, 'i'))?.[1] ?? '').trim();
+    const scene = {
+      id: `scene-${String(number).padStart(2, '0')}`,
+      order: index,
+      number,
+      name: cell('シーン\\s*/?\\s*場所') || `Scene ${number}`,
+      camera: cell('カメラ'),
+      action: cell('芝居\\s*・?\\s*アクション'),
+      dialogue: cell('セリフ\\s*/?\\s*SE'),
+      notes: cell('画面メモ'),
+      transition: { type: (cell('トランジション').split(/[（(]/)[0].trim() || 'cut').toLowerCase(), duration: 0.35 },
+      source: { asset: 'assets/clips/main.mp4', in: round3(cursor), out: round3(cursor + duration) },
+      duration: round3(duration),
+      sourceDuration: round3(duration),
+      lengthStrategy: 'auto',
+      transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
+      crop: { l: 0, r: 0, t: 0, b: 0 },
+      video: { enabled: true, stabilized: false, blendMode: 'normal' },
+      audio: { enabled: true, detached: false, muted: false, volume: 1, pan: 0, fadeIn: 0, fadeOut: 0 },
+      speed: 1,
+      prompt: '',
+      references: { background: null, props: [], propAction: '' },
+      takeId: null,
+      approval: 'approved',
+    };
+    cursor += duration;
+    return scene;
+  });
+};
+
+const timelineDuration = (timeline) => round3((timeline?.scenes ?? []).reduce((sum, scene) => sum + Number(scene.duration || 0), 0));
+
+const migrateLegacyEdits = (scenes, edits) => scenes.map((scene) => {
+  const legacy = edits?.clips?.[String(scene.number)];
+  if (!legacy) return scene;
+  const sourceIn = scene.source.in + Number(legacy.trimIn || 0);
+  const sourceOut = scene.source.out - Number(legacy.trimOut || 0);
+  const speed = Number(legacy.speed || 1);
+  return {
+    ...scene,
+    source: { ...scene.source, in: round3(sourceIn), out: round3(sourceOut) },
+    sourceDuration: round3(sourceOut - sourceIn),
+    duration: round3((sourceOut - sourceIn) / speed),
+    speed,
+    crop: { ...scene.crop, ...(legacy.crop ?? {}) },
+    audio: { ...scene.audio, muted: Boolean(legacy.mute) },
+  };
+});
+
+const createTimeline = async (dir, slug, meta) => {
+  const storyboard = await readTextIfExists(path.join(dir, 'storyboard.md'));
+  const legacyEdits = await readJsonIfExists(path.join(dir, 'edits.json'));
+  const scenes = storyboard?.includes('{{') ? [] : migrateLegacyEdits(parseStoryboardScenes(storyboard ?? ''), legacyEdits);
+  return {
+    version: 2,
+    revision: 1,
+    project: slug,
+    fps: 24,
+    canvas: { width: 1920, height: 1080, aspect: meta?.aspect ?? '16:9', background: '#000000' },
+    settings: { magnetic: true, snapping: true, totalLock: false, zoom: 48 },
+    scenes,
+    markers: [],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Primary Storyline', locked: false, hidden: false },
+      { id: 'a1', type: 'audio', name: 'Dialogue + Location', locked: false, muted: false, solo: false },
+      { id: 'a2', type: 'audio', name: 'Music + SFX', locked: false, muted: false, solo: false },
+    ],
+    duration: round3(scenes.reduce((sum, scene) => sum + scene.duration, 0)),
+    updatedAt: new Date().toISOString(),
+  };
+};
+
+const ensureTimeline = async (dir, slug, meta) => {
+  const timelinePath = path.join(dir, 'timeline.json');
+  const current = await readJsonIfExists(timelinePath);
+  const createdFromTemplate = current?.scenes?.some((scene) => scene.camera?.includes('サイズ（LS/MS/CU'));
+  if (current?.version === 2 && Array.isArray(current.scenes) && current.scenes.length > 0 && !createdFromTemplate) return current;
+  const timeline = await createTimeline(dir, slug, meta);
+  if (timeline.scenes.length > 0) await writeJson(timelinePath, timeline);
+  return timeline;
+};
+
+const validateTimeline = (timeline) => {
+  if (!timeline || timeline.version !== 2 || !Array.isArray(timeline.scenes) || timeline.scenes.length > 128) return false;
+  return timeline.scenes.every((scene) =>
+    typeof scene.id === 'string' && Number.isFinite(scene.duration) && scene.duration >= 0.2 && scene.duration <= 120 &&
+    Number.isFinite(scene.source?.in) && Number.isFinite(scene.source?.out) && scene.source.out > scene.source.in &&
+    Number.isFinite(scene.transform?.scale ?? 1) && (scene.transform?.scale ?? 1) >= 0.1 && (scene.transform?.scale ?? 1) <= 5,
+  );
+};
+
 const listFiles = async (dir, exts) => {
   try {
     const entries = await readdir(dir);
@@ -166,7 +302,7 @@ const projectSummary = async (slug) => {
   const clips = await listFiles(path.join(dir, 'assets', 'clips'), ['.mp4']);
   const finals = await listFiles(path.join(dir, 'out'), ['.mp4']);
   const generation = finals.length > 0 ? 'done' : clips.length > 0 ? 'partial' : 'missing';
-  return { slug, meta, phases, generation, running: runningJobs.has(slug) };
+  return { slug, meta, phases, generation, running: runningJobs.has(slug), runningTarget: runningJobs.get(slug)?.target ?? null };
 };
 
 const listProjects = async () => {
@@ -191,16 +327,22 @@ const projectDetail = async (slug) => {
   );
   const assets = {
     characters: await listFiles(path.join(dir, 'assets', 'characters'), ['.png', '.jpg', '.jpeg', '.webp']),
-    frames: await listFiles(path.join(dir, 'assets', 'frames'), ['.png', '.jpg', '.jpeg', '.webp']),
+    frames: await listFiles(path.join(dir, 'assets', 'frames'), ['.png', '.jpg', '.jpeg', '.webp', '.svg']),
     clips: await listFiles(path.join(dir, 'assets', 'clips'), ['.mp4']),
+    backgrounds: await listFiles(path.join(dir, 'assets', 'backgrounds'), UPLOAD_KINDS.background.extensions),
+    props: await listFiles(path.join(dir, 'assets', 'props'), UPLOAD_KINDS.prop.extensions),
+    videos: await listFiles(path.join(dir, 'assets', 'videos'), UPLOAD_KINDS.video.extensions),
     audio: await listFiles(path.join(dir, 'assets', 'audio'), ['.mp3', '.wav']),
     out: await listFiles(path.join(dir, 'out'), ['.mp4']),
+    library: (await readJsonIfExists(path.join(dir, '_ui', 'assets.json'))) ?? [],
   };
   const runLog = await readTextIfExists(path.join(dir, '_ui', 'run.log'));
   const renderLog = await readTextIfExists(path.join(dir, '_ui', 'render.log'));
   const ledger = (await readJsonIfExists(path.join(dir, 'ledger.json'))) ?? [];
   const approvals = (await readJsonIfExists(path.join(dir, 'approvals.json'))) ?? { characters: {} };
   const edits = (await readJsonIfExists(path.join(dir, 'edits.json'))) ?? { clips: {} };
+  const timeline = await ensureTimeline(dir, slug, summary.meta);
+  const aiRequests = (await readJsonIfExists(path.join(dir, '_ui', 'ai-requests.json'))) ?? [];
   return {
     ...summary,
     artifacts: Object.fromEntries(artifactEntries),
@@ -210,6 +352,13 @@ const projectDetail = async (slug) => {
     ledger,
     approvals,
     edits,
+    timeline,
+    storyboard: {
+      mode: storyboardModeOf(summary.meta),
+      image: storyboardImageOf(dir),
+      imageReady: await storyboardImageReady(dir),
+    },
+    aiRequests,
     rendering: runningRenders.has(slug),
   };
 };
@@ -220,7 +369,7 @@ const buildBrief = (p) => {
   return `# 企画ブリーフ — ${p.title}
 
 - **作成日**: ${new Date().toISOString().slice(0, 10)}
-- **ステータス**: confirmed（UI で確定済み）
+- **ステータス**: pending-review（監督モードでユーザー確認待ち）
 
 ## 依頼内容（原文）
 
@@ -237,6 +386,7 @@ ${p.engineMode === 'auto' ? `| エンジン選択モード | **おまかせ**（
 | スタイル | ${STYLE_LABELS[p.style] ?? p.style} | 確定 |
 | ルック | ${p.look || '（Phase 1 で Claude が具体化）'} | ${p.look ? '確定' : '提案'} |
 | アスペクト比 | ${p.aspect} | 確定 |
+| 絵コンテ形式 | ${STORYBOARD_MODE_LABELS[p.storyboardMode]}（後工程用の構造化カットデータは全形式で保持） | 確定 |
 | 想定カット数 | ${cuts} 前後（**各カットの尺配分は AI に一任**） | 提案 |
 | 音声 | ${engine.nativeAudio ? `ネイティブ音声（generate_audio: ${p.nativeAudio ? 'true' : 'false'}）` : '⚠ このエンジンはネイティブ音声非対応 → セリフ/BGM は別撮りして Phase 6 で合成'}・ナレーション: ${p.narration ? 'あり' : 'なし'} | 確定 |
 | 言語 | ${p.language} | 確定 |
@@ -267,6 +417,9 @@ const scaffoldProject = async (slug, briefText, meta) => {
   await mkdir(path.join(dir, 'assets', 'characters'), { recursive: true });
   await mkdir(path.join(dir, 'assets', 'frames'), { recursive: true });
   await mkdir(path.join(dir, 'assets', 'clips'), { recursive: true });
+  await mkdir(path.join(dir, 'assets', 'backgrounds'), { recursive: true });
+  await mkdir(path.join(dir, 'assets', 'props'), { recursive: true });
+  await mkdir(path.join(dir, 'assets', 'videos'), { recursive: true });
   await mkdir(path.join(dir, 'assets', 'audio'), { recursive: true });
   await mkdir(path.join(dir, 'out'), { recursive: true });
   await mkdir(path.join(dir, '_codex'), { recursive: true });
@@ -279,42 +432,110 @@ const scaffoldProject = async (slug, briefText, meta) => {
   );
   await writeFile(path.join(dir, 'brief.md'), briefText, 'utf-8');
   await writeFile(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf-8');
+  await writeJson(path.join(dir, 'approvals.json'), {
+    stages: {
+      brief: { status: 'pending', feedback: '', updatedAt: new Date().toISOString() },
+      story: { status: 'blocked', feedback: '', updatedAt: null },
+      characters: { status: 'blocked', feedback: '', updatedAt: null },
+      storyboard: { status: 'blocked', feedback: '', updatedAt: null },
+    },
+    characters: {},
+  });
 };
 
 // ---- タイムライン編集（ffmpeg） ----
+const mediaBinary = (name) => {
+  const candidates = [name, `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`];
+  return candidates.find((candidate) => candidate.includes('/') && existsSync(candidate)) ?? candidates[0];
+};
+const FFMPEG = mediaBinary('ffmpeg');
+const FFPROBE = mediaBinary('ffprobe');
+
+const uploadFileName = (originalName, extension) => {
+  const base = path.basename(originalName, path.extname(originalName))
+    .normalize('NFKC')
+    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80) || 'asset';
+  return `${base}-${Date.now().toString(36)}${extension}`;
+};
+
+const receiveUpload = (req, destination, maxBytes) => new Promise((resolve, reject) => {
+  const declared = Number(req.headers['content-length'] ?? 0);
+  if (declared > maxBytes) return reject(new Error(`ファイルが大きすぎます（上限 ${Math.round(maxBytes / 1024 / 1024)}MB）`));
+  const output = createWriteStream(destination, { flags: 'wx' });
+  let bytes = 0;
+  let settled = false;
+  const fail = (error) => {
+    if (settled) return;
+    settled = true;
+    req.unpipe(output);
+    output.destroy();
+    req.resume();
+    reject(error);
+  };
+  req.on('data', (chunk) => {
+    bytes += chunk.length;
+    if (bytes > maxBytes) fail(new Error(`ファイルが大きすぎます（上限 ${Math.round(maxBytes / 1024 / 1024)}MB）`));
+  });
+  req.on('aborted', () => fail(new Error('アップロードが中断されました')));
+  req.on('error', fail);
+  output.on('error', fail);
+  output.on('finish', () => {
+    if (settled) return;
+    settled = true;
+    resolve(bytes);
+  });
+  req.pipe(output);
+});
+
 const runFfmpeg = (args, logStream) =>
   new Promise((resolve, reject) => {
-    const proc = spawn('ffmpeg', args);
+    const proc = spawn(FFMPEG, args);
     proc.stderr.on('data', (d) => logStream?.write(d));
     proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exit ${code}`))));
     proc.on('error', reject);
   });
 
-const ffprobeDims = (src) =>
+const ffprobeMedia = (src) =>
   new Promise((resolve, reject) => {
-    const proc = spawn('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=s=x:p=0', src]);
+    const proc = spawn(FFPROBE, ['-v', 'error', '-show_entries', 'stream=codec_type,width,height:format=duration', '-of', 'json', src]);
     const chunks = [];
     proc.stdout.on('data', (d) => chunks.push(d));
     proc.on('close', (code) => {
-      const m = Buffer.concat(chunks).toString().trim().match(/^(\d+)x(\d+)/);
-      if (code === 0 && m) resolve({ w: Number(m[1]), h: Number(m[2]) });
-      else reject(new Error('ffprobe に失敗しました'));
+      try {
+        const data = JSON.parse(Buffer.concat(chunks).toString());
+        const video = data.streams?.find((stream) => stream.codec_type === 'video');
+        if (code === 0 && video) resolve({
+          w: Number(video.width),
+          h: Number(video.height),
+          duration: Number(data.format?.duration) || null,
+          hasAudio: data.streams.some((stream) => stream.codec_type === 'audio'),
+        });
+        else reject(new Error('ffprobe に失敗しました'));
+      } catch {
+        reject(new Error('ffprobe の結果を解析できません'));
+      }
     });
     proc.on('error', reject);
   });
 
-const sourceVideoOf = (dir) => {
-  const main = path.join(dir, 'assets', 'clips', 'main.mp4');
-  if (existsSync(main)) return main;
-  return null;
+const sourceVideoOf = (dir, relative = 'assets/clips/main.mp4') => {
+  if (typeof relative !== 'string') return null;
+  const resolved = path.resolve(dir, relative);
+  const rootPrefix = `${path.resolve(dir)}${path.sep}`;
+  if (!resolved.startsWith(rootPrefix) || !UPLOAD_KINDS.video.extensions.includes(path.extname(resolved).toLowerCase())) return null;
+  return existsSync(resolved) ? resolved : null;
 };
 
 // EDL セグメント列を ffmpeg で適用して out/<slug>_edit.mp4 に書き出す（非同期ジョブ）
-const startRender = async (slug, segments) => {
+const startRender = async (slug, segments, canvas = {}) => {
   if (runningRenders.has(slug)) return { ok: false, error: '書き出しが既に実行中です' };
   const dir = path.join(PROJECTS_DIR, slug);
-  const src = sourceVideoOf(dir);
-  if (!src) return { ok: false, error: '本編動画（assets/clips/main.mp4）がありません' };
+  const targetW = Math.max(320, Math.min(3840, Math.floor(Number(canvas.width || 1920) / 2) * 2));
+  const targetH = Math.max(240, Math.min(2160, Math.floor(Number(canvas.height || 1080) / 2) * 2));
+  const missing = segments.find((segment) => !sourceVideoOf(dir, segment.asset));
+  if (missing) return { ok: false, error: `動画素材が見つかりません: ${missing.asset || 'assets/clips/main.mp4'}` };
   const tmp = path.join(dir, '_ui', 'render-tmp');
   await rm(tmp, { recursive: true, force: true });
   await mkdir(tmp, { recursive: true });
@@ -324,32 +545,69 @@ const startRender = async (slug, segments) => {
 
   (async () => {
     try {
-      const { w, h } = await ffprobeDims(src);
       const files = [];
+      const probeCache = new Map();
       for (const [i, s] of segments.entries()) {
+        const src = sourceVideoOf(dir, s.asset);
+        if (!src) throw new Error(`動画素材が見つかりません: ${s.asset}`);
+        if (!probeCache.has(src)) probeCache.set(src, await ffprobeMedia(src));
+        const { hasAudio } = probeCache.get(src);
         const vf = [];
         const af = [];
         const c = s.crop ?? { l: 0, r: 0, t: 0, b: 0 };
         if (c.l + c.r + c.t + c.b > 0) {
-          vf.push(`crop=iw*${(1 - c.l - c.r).toFixed(4)}:ih*${(1 - c.t - c.b).toFixed(4)}:iw*${c.l.toFixed(4)}:ih*${c.t.toFixed(4)}`, `scale=${w}:${h}`);
+          vf.push(`crop=iw*${(1 - c.l - c.r).toFixed(4)}:ih*${(1 - c.t - c.b).toFixed(4)}:iw*${c.l.toFixed(4)}:ih*${c.t.toFixed(4)}`);
         }
         const speed = s.speed ?? 1;
         if (speed !== 1) {
           vf.push(`setpts=(PTS-STARTPTS)/${speed}`);
-          af.push(`atempo=${speed}`);
+          if (hasAudio) af.push(`atempo=${speed}`);
         }
-        af.push(`volume=${s.mute ? 0 : 1}`);
+        const transform = s.transform ?? {};
+        const scale = Number(transform.scale ?? 1);
+        const rotation = Number(transform.rotation ?? 0);
+        const x = Number(transform.x ?? 0);
+        const y = Number(transform.y ?? 0);
+        const opacity = Number(transform.opacity ?? 1);
+        if (scale !== 1) vf.push(`scale=iw*${scale}:ih*${scale}`);
+        if (rotation !== 0) vf.push(`rotate=${rotation}*PI/180:ow=rotw(iw):oh=roth(ih):c=black`);
+        if (scale !== 1 || rotation !== 0 || x !== 0 || y !== 0) {
+          vf.push(
+            `pad=max(iw\\,${targetW}):max(ih\\,${targetH}):(ow-iw)/2+${x}*${targetW}/100:(oh-ih)/2+${y}*${targetH}/100:black`,
+            `crop=${targetW}:${targetH}:max(0\\,min(iw-${targetW}\\,(iw-${targetW})/2-${x}*${targetW}/100)):max(0\\,min(ih-${targetH}\\,(ih-${targetH})/2-${y}*${targetH}/100))`,
+          );
+        }
+        if (opacity < 1) vf.push(`colorchannelmixer=rr=${opacity}:gg=${opacity}:bb=${opacity}`);
+        const transition = s.transition ?? { type: 'cut', duration: 0 };
+        const segmentDuration = (s.end - s.start) / speed;
+        if (transition.type && transition.type !== 'cut' && Number(transition.duration) > 0) {
+          const fade = Math.min(Number(transition.duration), segmentDuration / 2);
+          vf.push(`fade=t=in:st=0:d=${fade}`, `fade=t=out:st=${Math.max(0, segmentDuration - fade)}:d=${fade}`);
+        }
+        const audio = s.audio ?? {};
+        if (hasAudio) {
+          af.push(`volume=${audio.muted || s.mute ? 0 : Number(audio.volume ?? 1)}`);
+          if (Number(audio.pan ?? 0) !== 0) af.push(`stereotools=balance_in=${Number(audio.pan)}`);
+          if (Number(audio.fadeIn ?? 0) > 0) af.push(`afade=t=in:st=0:d=${Number(audio.fadeIn)}`);
+          if (Number(audio.fadeOut ?? 0) > 0) {
+            const fadeOut = Math.min(Number(audio.fadeOut), segmentDuration);
+            af.push(`afade=t=out:st=${Math.max(0, segmentDuration - fadeOut)}:d=${fadeOut}`);
+          }
+        }
+        vf.push(`scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`, `pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black`, 'setsar=1', 'format=yuv420p');
         const seg = path.join(tmp, `seg-${String(i).padStart(2, '0')}.mp4`);
-        // -ss/-to は入力オプションとして -i より前に置く（フィルタ適用前のソース時刻でトリムする）
         const args = ['-y', '-ss', String(s.start), '-to', String(s.end), '-i', src];
-        if (vf.length > 0) args.push('-vf', vf.join(','));
-        args.push('-af', af.join(','), '-r', '24', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-c:a', 'aac', '-b:a', '160k', seg);
+        if (!hasAudio) args.push('-f', 'lavfi', '-t', String(segmentDuration), '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
+        args.push('-vf', vf.join(','));
+        if (hasAudio && af.length > 0) args.push('-af', af.join(','));
+        args.push('-map', '0:v:0', '-map', hasAudio ? '0:a:0?' : '1:a:0', '-t', String(segmentDuration));
+        args.push('-r', '24', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2', seg);
         log.write(`\n--- seg ${i + 1}/${segments.length}: ${JSON.stringify(s)} ---\n`);
         await runFfmpeg(args, log);
         files.push(seg);
       }
       const listPath = path.join(tmp, 'list.txt');
-      await writeFile(listPath, files.map((f) => `file '${f}'`).join('\n'), 'utf-8');
+      await writeFile(listPath, files.map((file) => `file '${file}'`).join('\n'), 'utf-8');
       const outPath = path.join(dir, 'out', `${slug}_edit.mp4`);
       await runFfmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', outPath], log);
       log.write(`\n=== 書き出し完了: out/${slug}_edit.mp4 ===\n`);
@@ -371,36 +629,102 @@ const isValidSegments = (segments) =>
   segments.every(
     (s) =>
       Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start &&
+      (s.asset === undefined || typeof s.asset === 'string') &&
       (s.speed === undefined || (s.speed >= 0.5 && s.speed <= 2)) &&
       (s.crop === undefined || ['l', 'r', 't', 'b'].every((k) => (s.crop[k] ?? 0) >= 0 && (s.crop[k] ?? 0) <= 0.45)),
   );
 
-const runPrompt = (slug) =>
-  `/higsgen projects/${slug} を続行してください。brief.md は UI で確定済み（ステータス: confirmed）なので Phase 0 はスキップし、Phase 1 から進めてください。生成実行前のクレジット見積り確認以外は自律で進めて構いません。`;
+const WORKFLOW_STAGES = ['brief', 'story', 'characters', 'storyboard'];
+const STAGE_FILES = { brief: 'brief.md', story: 'story.md', characters: 'characters.md', storyboard: 'storyboard.md' };
 
-const startHeadlessRun = async (slug) => {
+const workflowPrompt = (slug, target = 'story', feedback = '') => {
+  const revision = feedback ? `\nユーザーの差し戻し内容: ${feedback}\nこの内容を必ず反映してください。` : '';
+  const prompts = {
+    brief: `Phase 0（企画）のみを実行し、brief.md と必要なら meta.json を更新してください。動画生成や後続フェーズには進まないでください。`,
+    story: `承認済み brief.md を読み、Phase 1（ストーリー）のみを実行して story.md を完成させてください。キャラクター制作には進まないでください。`,
+    characters: `承認済み brief.md と story.md を読み、Phase 2（キャラクター設計・シート生成）のみを実行してください。approvals.json の各キャラクターを pending にし、絵コンテには進まないでください。`,
+    storyboard: `承認済み brief.md、story.md、characters.md とキャラクター承認を読み、Phase 3（絵コンテ）のみを実行してください。meta.json の storyboardMode（text / image / both）を厳守し、Codex CLI に設計を委譲してください。image または both では、全シーンを1枚にまとめた実際の画付き絵コンテ画像 assets/frames/storyboard-sheet.svg（または同名の png/webp/jpg）もCodexに作成させてください。storyboard.md は後工程用の構造化カットデータとして全モードで作成します。approvals.json の storyboard を pending にし、ショットプロンプトや動画生成には進まないでください。`,
+    video: `4段階のユーザー承認を確認し、Phase 4〜6を自律実行してください。動画生成前に scripts/gate-phase5.sh とクレジットガードを必ず通してください。`,
+    auto: `既存成果物と approvals.json を読み、次に必要なフェーズを1つだけ実行してユーザー承認待ちで停止してください。`,
+  };
+  return `/higsgen projects/${slug} を続行してください。${prompts[target] ?? prompts.auto}${revision}`;
+};
+
+const runPrompt = (slug) => workflowPrompt(slug, 'auto');
+
+const updateWorkflowStage = async (dir, stage, status, feedback = '') => {
+  if (!WORKFLOW_STAGES.includes(stage)) return;
+  const approvalsPath = path.join(dir, 'approvals.json');
+  const approvals = (await readJsonIfExists(approvalsPath)) ?? { characters: {} };
+  approvals.stages ??= {};
+  approvals.stages[stage] = { ...(approvals.stages[stage] ?? {}), status, feedback, updatedAt: new Date().toISOString() };
+  if (status === 'pending' && stage === 'characters') {
+    approvals.characters = Object.fromEntries(Object.entries(approvals.characters ?? {}).map(([name, character]) => [name, { ...character, status: 'pending', feedback: '' }]));
+  }
+  if (status === 'pending' && stage === 'storyboard') {
+    approvals.storyboard = { ...(approvals.storyboard ?? {}), status: 'pending', feedback: '', updatedAt: new Date().toISOString() };
+  }
+  await writeJson(approvalsPath, approvals);
+};
+
+const workflowStageReady = async (dir, stage) => {
+  const text = await readTextIfExists(path.join(dir, STAGE_FILES[stage]));
+  if (!text || text.includes('{{')) return false;
+  if (stage === 'characters') {
+    const approvals = await readJsonIfExists(path.join(dir, 'approvals.json'));
+    const characters = Object.values(approvals?.characters ?? {});
+    const projectPrefix = `${path.resolve(dir)}${path.sep}`;
+    return characters.length > 0 && characters.every((character) => {
+      const image = character.image ? path.resolve(dir, character.image) : '';
+      return image.startsWith(projectPrefix) && existsSync(image);
+    });
+  }
+  if (stage === 'storyboard') {
+    const meta = await readJsonIfExists(path.join(dir, 'meta.json'));
+    const duration = parseStoryboardScenes(text).reduce((sum, scene) => sum + scene.duration, 0);
+    const durationReady = duration > 0 && Math.abs(duration - Number(meta?.duration ?? duration)) < 0.01;
+    const imageReady = storyboardModeOf(meta) === 'text' || await storyboardImageReady(dir);
+    return durationReady && imageReady;
+  }
+  return true;
+};
+
+const startHeadlessRun = async (slug, target = 'auto', feedback = '') => {
   if (runningJobs.has(slug)) return { ok: false, error: 'already-running' };
+  if (![...WORKFLOW_STAGES, 'video', 'auto'].includes(target)) return { ok: false, error: 'unknown-target' };
   const dir = path.join(PROJECTS_DIR, slug);
+  if (WORKFLOW_STAGES.includes(target)) await updateWorkflowStage(dir, target, 'running', feedback);
   const logPath = path.join(dir, '_ui', 'run.log');
   await mkdir(path.dirname(logPath), { recursive: true });
-  const header = `=== HIGSGEN headless run ${new Date().toISOString()} ===\n`;
+  const header = `=== HIGSGEN headless run ${new Date().toISOString()} / ${target} ===\n`;
   await writeFile(logPath, header, 'utf-8');
-  const proc = spawn('claude', ['-p', runPrompt(slug), '--permission-mode', 'acceptEdits'], {
+  const proc = spawn(process.env.HIGSGEN_CLAUDE_BIN || 'claude', ['-p', workflowPrompt(slug, target, feedback), '--permission-mode', 'acceptEdits'], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const append = (chunk) => writeFile(logPath, chunk, { flag: 'a' }).catch(() => {});
   proc.stdout.on('data', append);
   proc.stderr.on('data', append);
-  proc.on('close', (code) => {
+  let finished = false;
+  proc.on('close', async (code) => {
+    if (finished) return;
+    finished = true;
     append(`\n=== 終了 (exit ${code}) ===\n`);
+    if (WORKFLOW_STAGES.includes(target)) {
+      const ready = code === 0 && await workflowStageReady(dir, target);
+      if (ready && target === 'storyboard') await rm(path.join(dir, 'timeline.json'), { force: true });
+      await updateWorkflowStage(dir, target, ready ? 'pending' : 'failed', feedback);
+    }
     runningJobs.delete(slug);
   });
-  proc.on('error', (err) => {
+  proc.on('error', async (err) => {
+    if (finished) return;
+    finished = true;
     append(`\n=== 起動失敗: ${err.message}（claude CLI が見つからないか実行不可）===\n`);
+    if (WORKFLOW_STAGES.includes(target)) await updateWorkflowStage(dir, target, 'failed', feedback);
     runningJobs.delete(slug);
   });
-  runningJobs.set(slug, { proc, startedAt: Date.now() });
+  runningJobs.set(slug, { proc, target, startedAt: Date.now() });
   return { ok: true };
 };
 
@@ -443,6 +767,9 @@ const serveFile = async (res, filePath, rangeHeader) => {
 const handleApi = async (req, res, url) => {
   const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
 
+  if (req.method === 'GET' && url.pathname === '/api/health') {
+    return json(res, 200, { ok: true, apiVersion: API_VERSION });
+  }
   if (req.method === 'GET' && url.pathname === '/api/engines') {
     return json(res, 200, { engines: ENGINES, styles: STYLE_LABELS });
   }
@@ -477,6 +804,7 @@ const handleApi = async (req, res, url) => {
       engineMode,
       dialogue,
       aspect: String(body.aspect),
+      storyboardMode: STORYBOARD_MODES.has(body.storyboardMode) ? String(body.storyboardMode) : 'both',
       nativeAudio: body.nativeAudio !== false,
       narration: body.narration === true,
       language: String(body.language ?? '日本語'),
@@ -496,10 +824,129 @@ const handleApi = async (req, res, url) => {
       return json(res, 200, { project: await projectDetail(slug), runPrompt: runPrompt(slug) });
     }
     if (req.method === 'POST' && parts[3] === 'run') {
-      const result = await startHeadlessRun(slug);
+      const body = await readBody(req);
+      const target = String(body.target ?? 'auto');
+      const feedback = String(body.feedback ?? '');
+      const approvals = (await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'approvals.json'))) ?? { characters: {} };
+      const requiredPrior = { story: 'brief', characters: 'story', storyboard: 'characters', video: 'storyboard' }[target];
+      if (approvals.stages && requiredPrior && approvals.stages[requiredPrior]?.status !== 'approved') {
+        return json(res, 409, { error: `${requiredPrior} のユーザー承認が必要です` });
+      }
+      const legacyVideoApproved = !approvals.stages && Object.keys(approvals.characters ?? {}).length > 0 &&
+        Object.values(approvals.characters).every((character) => character.status === 'approved') && approvals.storyboard?.status === 'approved';
+      if (target === 'video' && !(legacyVideoApproved || WORKFLOW_STAGES.every((stage) => approvals.stages?.[stage]?.status === 'approved'))) {
+        return json(res, 409, { error: '企画・ストーリー・キャラクター・絵コンテの全承認が必要です' });
+      }
+      const result = await startHeadlessRun(slug, target, feedback);
       return json(res, result.ok ? 202 : 409, result);
     }
-    // 承認/差し戻し（type: character | storyboard）。パイプラインは approvals.json を読んで再生成を判断する
+    if (req.method === 'POST' && parts[3] === 'assets') {
+      const kind = String(url.searchParams.get('kind') ?? '');
+      const config = UPLOAD_KINDS[kind];
+      if (!config) return json(res, 422, { error: 'kind は background / prop / video のいずれかです' });
+      let originalName;
+      try {
+        originalName = decodeURIComponent(String(req.headers['x-file-name'] ?? ''));
+      } catch {
+        return json(res, 422, { error: 'ファイル名を読み取れません' });
+      }
+      const extension = path.extname(originalName).toLowerCase();
+      if (!originalName || !config.extensions.includes(extension)) {
+        return json(res, 415, { error: `未対応のファイル形式です: ${extension || '拡張子なし'}` });
+      }
+      const assetDir = path.join(PROJECTS_DIR, slug, 'assets', config.dir);
+      await mkdir(assetDir, { recursive: true });
+      const file = uploadFileName(originalName, extension);
+      const destination = path.join(assetDir, file);
+      try {
+        const size = await receiveUpload(req, destination, config.maxBytes);
+        const relative = `assets/${config.dir}/${file}`;
+        let media = {};
+        if (kind === 'video') {
+          const probe = await ffprobeMedia(destination);
+          media = { duration: probe.duration, width: probe.w, height: probe.h, hasAudio: probe.hasAudio };
+        }
+        const manifestPath = path.join(PROJECTS_DIR, slug, '_ui', 'assets.json');
+        const library = (await readJsonIfExists(manifestPath)) ?? [];
+        const asset = {
+          id: randomUUID(),
+          kind,
+          name: originalName,
+          file,
+          path: relative,
+          mime: MIME[extension] ?? 'application/octet-stream',
+          size,
+          ...media,
+          uploadedAt: new Date().toISOString(),
+        };
+        library.unshift(asset);
+        await writeJson(manifestPath, library.slice(0, 500));
+        return json(res, 201, { ok: true, asset });
+      } catch (error) {
+        await rm(destination, { force: true }).catch(() => {});
+        return json(res, 422, { error: `アップロードに失敗しました: ${error.message}` });
+      }
+    }
+    // v2 非破壊タイムライン。全体を revision 付きで保存し、Undo/Redo はクライアント側スナップショットで扱う。
+    if (req.method === 'POST' && parts[3] === 'timeline') {
+      const body = await readBody(req);
+      const incoming = body.timeline ?? body;
+      if (!validateTimeline(incoming)) {
+        return json(res, 422, { error: 'timeline が不正です（version=2、scene/source/duration/transform を確認してください）' });
+      }
+      const timelinePath = path.join(PROJECTS_DIR, slug, 'timeline.json');
+      const previous = await readJsonIfExists(timelinePath);
+      const timeline = {
+        ...incoming,
+        project: slug,
+        revision: Number(previous?.revision ?? 0) + 1,
+        duration: timelineDuration(incoming),
+        updatedAt: new Date().toISOString(),
+      };
+      await writeJson(timelinePath, timeline);
+      return json(res, 200, { ok: true, timeline });
+    }
+    // AIネイティブ編集依頼。MCPを持つエージェントが処理するまで pending として可視化する。
+    if (req.method === 'POST' && parts[3] === 'ai-requests') {
+      const body = await readBody(req);
+      const allowed = ['extend', 'regenerate', 'continuity', 'stem-separate', 'dialogue-rewrite', 'reframe', 'object-remove'];
+      const type = String(body.type ?? '');
+      if (!allowed.includes(type)) return json(res, 422, { error: `未対応のAI編集: ${type}` });
+      const requestsPath = path.join(PROJECTS_DIR, slug, '_ui', 'ai-requests.json');
+      const requests = (await readJsonIfExists(requestsPath)) ?? [];
+      const request = {
+        id: randomUUID(),
+        type,
+        sceneId: body.sceneId ? String(body.sceneId) : null,
+        instruction: String(body.instruction ?? ''),
+        targetDuration: Number.isFinite(body.targetDuration) ? Number(body.targetDuration) : null,
+        engine: String(body.engine ?? ''),
+        estimatedCredits: Number.isFinite(body.estimatedCredits) ? Number(body.estimatedCredits) : null,
+        references: body.references && typeof body.references === 'object' ? body.references : null,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      requests.unshift(request);
+      await writeJson(requestsPath, requests.slice(0, 200));
+      const requestPrompt = `/higsgen projects/${slug} のAI編集依頼 ${request.id} を処理してください。_ui/ai-requests.json と timeline.json を読み、承認・クレジットガードを守って実行し、結果とステータスを更新してください。`;
+      return json(res, 201, { ok: true, request, runPrompt: requestPrompt });
+    }
+    if (req.method === 'PATCH' && parts[3] === 'ai-requests' && parts[4]) {
+      const body = await readBody(req);
+      const requestsPath = path.join(PROJECTS_DIR, slug, '_ui', 'ai-requests.json');
+      const requests = (await readJsonIfExists(requestsPath)) ?? [];
+      const index = requests.findIndex((request) => request.id === parts[4]);
+      if (index < 0) return json(res, 404, { error: 'AI編集依頼が見つかりません' });
+      const status = String(body.status ?? '');
+      if (!['pending', 'running', 'needs-approval', 'completed', 'failed', 'cancelled'].includes(status)) {
+        return json(res, 422, { error: 'AI編集依頼のstatusが不正です' });
+      }
+      requests[index] = { ...requests[index], status, result: body.result ?? requests[index].result, updatedAt: new Date().toISOString() };
+      await writeJson(requestsPath, requests);
+      return json(res, 200, { ok: true, request: requests[index] });
+    }
+    // 承認/差し戻し（type: stage | character | storyboard）。パイプラインは approvals.json を読んで再生成を判断する
     if (req.method === 'POST' && parts[3] === 'approvals') {
       const body = await readBody(req);
       const type = String(body.type ?? 'character');
@@ -510,20 +957,62 @@ const handleApi = async (req, res, url) => {
       const approvalsPath = path.join(PROJECTS_DIR, slug, 'approvals.json');
       const current = (await readJsonIfExists(approvalsPath)) ?? { characters: {} };
       const entry = { status, feedback: String(body.feedback ?? ''), updatedAt: new Date().toISOString() };
+      if (type === 'stage') {
+        const stage = String(body.stage ?? '');
+        if (!WORKFLOW_STAGES.includes(stage)) return json(res, 422, { error: '不明な承認ステップです' });
+        if (status === 'approved') {
+          const ready = await workflowStageReady(path.join(PROJECTS_DIR, slug), stage);
+          if (!ready) {
+            const suffix = stage === 'storyboard' ? '（選択した形式の絵コンテ画像と規定尺のカットデータが必要です）' : '';
+            return json(res, 409, { error: `${stage} の成果物がまだ完成していません${suffix}` });
+          }
+          if (stage === 'characters' && Object.keys(current.characters ?? {}).length === 0) {
+            return json(res, 409, { error: '承認できるキャラクターがまだありません' });
+          }
+        }
+        const next = structuredClone(current);
+        next.stages ??= {};
+        next.characters ??= {};
+        next.stages[stage] = entry;
+        if (stage === 'characters') {
+          next.characters = Object.fromEntries(Object.entries(next.characters).map(([name, character]) => [name, { ...character, ...entry }]));
+        }
+        if (stage === 'storyboard') next.storyboard = { ...(next.storyboard ?? {}), ...entry };
+        if (status === 'rejected') {
+          const index = WORKFLOW_STAGES.indexOf(stage);
+          for (const downstream of WORKFLOW_STAGES.slice(index + 1)) {
+            next.stages[downstream] = { ...(next.stages[downstream] ?? {}), status: 'blocked', feedback: '', updatedAt: new Date().toISOString() };
+          }
+          if (index < 2) next.characters = Object.fromEntries(Object.entries(next.characters).map(([name, character]) => [name, { ...character, status: 'pending' }]));
+          if (index < 3 && next.storyboard) next.storyboard = { ...next.storyboard, status: 'pending' };
+        }
+        await writeJson(approvalsPath, next);
+        await rm(path.join(PROJECTS_DIR, slug, '_ui', 'phase5-clearance.json'), { force: true });
+        return json(res, 200, { ok: true, approvals: next });
+      }
       const next = (() => {
         if (type === 'storyboard') {
-          return { ...current, storyboard: { ...(current.storyboard ?? {}), ...entry } };
+          const updated = { ...current, storyboard: { ...(current.storyboard ?? {}), ...entry } };
+          if (updated.stages) updated.stages.storyboard = { ...(updated.stages.storyboard ?? {}), ...entry };
+          return updated;
         }
         const name = String(body.name ?? '');
         if (!name) return null;
-        return {
+        const updated = {
           ...current,
           characters: {
             ...current.characters,
             [name]: { ...(current.characters?.[name] ?? {}), ...entry },
           },
         };
+        if (updated.stages && Object.values(updated.characters).length > 0 && Object.values(updated.characters).every((character) => character.status === 'approved')) {
+          updated.stages.characters = { ...(updated.stages.characters ?? {}), status: 'approved', feedback: '', updatedAt: new Date().toISOString() };
+        }
+        return updated;
       })();
+      if (type === 'storyboard' && status === 'approved' && !await workflowStageReady(path.join(PROJECTS_DIR, slug), 'storyboard')) {
+        return json(res, 409, { error: '選択した形式の絵コンテ画像と規定尺のカットデータが揃うまで承認できません' });
+      }
       if (!next) return json(res, 422, { error: 'type=character の場合は name が必要です' });
       // 承認状態が変わったら Phase 5 通行証を失効させる（再検証を強制）
       await writeFile(approvalsPath, JSON.stringify(next, null, 2), 'utf-8');
@@ -560,7 +1049,7 @@ const handleApi = async (req, res, url) => {
       if (!isValidSegments(body.segments)) {
         return json(res, 422, { error: 'segments が不正です（start/end 必須、speed 0.5〜2、crop 各 0〜0.45）' });
       }
-      const result = await startRender(slug, body.segments);
+      const result = await startRender(slug, body.segments, body.canvas);
       return json(res, result.ok ? 202 : 409, result);
     }
   }
@@ -600,4 +1089,14 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`HIGSGEN UI: http://localhost:${PORT}`);
+});
+
+server.on('error', (error) => {
+  if (error.code === 'EADDRINUSE') {
+    console.error(`HIGSGEN UI を起動できません: ポート ${PORT} は使用中です。既存サーバーを終了してから再実行してください。`);
+    process.exitCode = 1;
+    return;
+  }
+  console.error(`HIGSGEN UI を起動できません: ${error.message}`);
+  process.exitCode = 1;
 });

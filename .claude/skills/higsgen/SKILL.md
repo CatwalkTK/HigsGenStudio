@@ -27,7 +27,8 @@ description: キャラクターを使ったストーリー動画（アニメ・�
 
 1. `projects/` を確認。依頼が既存プロジェクトの続き・修正なら、そのフォルダの
    成果物（brief〜ledger）を読み、**完了している最後のフェーズの次から再開**する。
-   **UI（ui/server.mjs）で作られたプロジェクトは brief.md が confirmed 済み → Phase 1 から。**
+   **UI（ui/server.mjs）で作られた新規プロジェクトは監督モードで Phase 0 の企画確認から開始。**
+   各フェーズはユーザー承認後に次の1フェーズだけを自動実行し、絵コンテ承認後まで動画生成しない。
 2. 新規なら `scripts/new-project.sh <slug>` で雛形を作る（slug は英小文字ケバブケース）。
 3. 必要な Higgsfield MCP ツールのスキーマを ToolSearch で**一括ロード**する
    （references/higgsfield-handoff.md の冒頭にロードリストあり）。
@@ -36,10 +37,10 @@ description: キャラクターを使ったストーリー動画（アニメ・�
 
 | Phase | 担当 | 成果物 | ゲート（次へ進む条件） |
 |-------|------|--------|----------------------|
-| 0 企画 | Claude | `brief.md` | エンジン（＝尺）・スタイル・アスペクト比・クレジット上限が確定 |
+| 0 企画 | Claude | `brief.md` | 設定が確定し、UI新規制作ではユーザー承認済み |
 | 1 ストーリー | Claude | `story.md` | ユーザー確認（対話中の場合）または自己レビュー |
 | 2 キャラクター | Codex → Higgsfield | `characters.md` + `assets/characters/` + `approvals.json` | **全キャラのシートがユーザー承認済み**（rejected はフィードバック反映で再生成） |
-| 3 絵コンテ | Codex | `storyboard.md` + `approvals.json` | カット合計＝エンジン尺に厳密一致 + **ユーザー承認済み** |
+| 3 絵コンテ | Codex | 全形式で `storyboard.md`、画像形式では `assets/frames/storyboard-sheet.*` + `approvals.json` | 選択形式の成果物が揃い、カット合計＝エンジン尺に厳密一致 + **ユーザー承認済み** |
 | 4 ショットプロンプト | Claude | `shotlist.md` | マスタープロンプト・参照 job_id・params が揃う |
 | 5 生成 | Claude → Higgsfield | `assets/clips/main.mp4` + `ledger.md` | **`scripts/gate-phase5.sh` が OK**（未承認はフックが generate_video をブロック）+ 本編が QC 通過 |
 | 6 編集 | Claude + ffmpeg | `out/<slug>_final.mp4` | 尺・ショット進行・音声が絵コンテと一致 |
@@ -56,9 +57,10 @@ Higgsfield MCP の呼び方: **references/higgsfield-handoff.md**（Phase 2, 5 �
 - **台帳**: すべての生成（失敗含む）を `ledger.md` と `ledger.json`（UI の生成履歴用・
   プロンプト全文入り）に追記する。job_id が後続フェーズの medias 参照になるため、
   記録漏れ＝再生成コストになる。Codex への設計委譲も `kind: "design"` で記録する。
-- **承認ゲート（キャラクター + 絵コンテ）**: シート生成後・絵コンテレビュー後は
+- **承認ゲート（UI新規制作: 企画 + ストーリー + キャラクター + 絵コンテ）**: 各成果物の作成後は
   `approvals.json` を pending にしてユーザー承認を待つ。**全承認が揃うまで Phase 5
-  （動画生成）を実行しない** — `scripts/gate-phase5.sh <slug>` で OK を確認してから
+  （動画生成）を実行しない** — 新規制作では4段階、旧プロジェクトではキャラクター+絵コンテを
+  `scripts/gate-phase5.sh <slug>` で確認してから
   生成する（未承認時は PreToolUse フックが generate_video をブロックする）。
   rejected のフィードバックはプロンプトに反映して再生成する（references/phases.md 2c・3）。
   ヘッドレス実行では承認待ちの時点で終了し、UI での承認を依頼する。

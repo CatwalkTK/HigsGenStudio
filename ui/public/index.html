@@ -3,51 +3,109 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HIGSGEN Studio — キャラクター動画生成</title>
+  <title>HIGSGEN Studio 2 — AI Native Video Editor</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22><rect width=%2264%22 height=%2264%22 rx=%2216%22 fill=%22%236f8cff%22/><text x=%2232%22 y=%2244%22 text-anchor=%22middle%22 font-size=%2236%22 fill=%22white%22>H</text></svg>">
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="mode-editor">
   <header class="topbar">
-    <div class="brand">🎬 <strong>HIGSGEN</strong> <span class="sub">Studio</span></div>
+    <div class="brand"><span class="brand-mark">H</span><strong>HIGSGEN</strong><span>Studio 2</span></div>
     <select id="project-select" class="project-select" title="プロジェクト切替"></select>
+    <div class="mode-switch" role="group" aria-label="ワークスペース">
+      <button class="mode-btn" data-mode="director">監督</button>
+      <button class="mode-btn active" data-mode="editor">編集</button>
+    </div>
+    <div class="history-controls">
+      <button id="btn-undo" class="icon-btn" title="元に戻す ⌘Z" disabled>↶</button>
+      <button id="btn-redo" class="icon-btn" title="やり直す ⇧⌘Z" disabled>↷</button>
+    </div>
+    <div id="top-status" class="top-status">準備完了</div>
     <div class="topbar-right">
-      <div id="balance" class="balance" title="Higgsfield クレジット残高（パイプライン実行時に更新）">残高 —</div>
-      <button id="btn-new" class="btn primary">＋ 新規</button>
+      <div id="balance" class="balance">残高 —</div>
+      <button id="btn-new" class="btn">＋ 新規</button>
+      <button id="btn-export" class="btn primary">書き出す</button>
     </div>
   </header>
 
-  <main class="editor">
+  <main id="studio" class="studio">
     <aside id="browser" class="browser panel">
-      <div class="panel-title">📁 ライブラリ</div>
+      <div class="panel-tabs" id="browser-tabs">
+        <button class="panel-tab active" data-tab="media">メディア</button>
+        <button class="panel-tab" data-tab="scenes">シーン</button>
+        <button class="panel-tab" data-tab="characters">キャラクター</button>
+        <button class="panel-tab" data-tab="history">履歴</button>
+      </div>
       <div id="browser-body" class="panel-body"></div>
     </aside>
 
-    <section id="preview" class="preview panel">
-      <div class="panel-title" id="preview-title">プレビュー</div>
+    <section id="workspace" class="workspace panel">
+      <div class="viewer-toolbar">
+        <div id="preview-title" class="viewer-title">ビューア</div>
+        <div class="viewer-tools">
+          <button class="icon-btn viewer-tool active" data-overlay="none" title="選択">⌖</button>
+          <button class="icon-btn viewer-tool" data-overlay="safe" title="セーフゾーン">▣</button>
+          <button class="icon-btn viewer-tool" data-overlay="grid" title="グリッド">#</button>
+          <button id="btn-fullscreen" class="icon-btn" title="フルスクリーン">⛶</button>
+        </div>
+      </div>
       <div id="preview-body" class="preview-body"></div>
+      <div class="transport">
+        <button id="transport-start" class="icon-btn" title="先頭へ">|◀</button>
+        <button id="transport-back" class="icon-btn" title="1秒戻る">◀</button>
+        <button id="transport-play" class="play-btn" title="再生/停止 Space">▶</button>
+        <button id="transport-forward" class="icon-btn" title="1秒進む">▶</button>
+        <button id="transport-end" class="icon-btn" title="末尾へ">▶|</button>
+        <time id="timecode">00:00:00:00</time>
+        <span id="viewer-info" class="viewer-info"></span>
+      </div>
     </section>
 
-    <aside id="ai-panel" class="ai-panel panel">
-      <div class="panel-title">🤖 AI アクティビティ</div>
-      <div id="ai-body" class="panel-body"></div>
+    <aside id="right-dock" class="right-dock panel">
+      <div class="panel-tabs" id="right-tabs">
+        <button class="panel-tab active" data-tab="inspector">Inspector</button>
+        <button class="panel-tab" data-tab="ai">AI Director</button>
+        <button class="panel-tab" data-tab="review">Review</button>
+      </div>
+      <div id="right-body" class="panel-body"></div>
     </aside>
 
+    <section id="director-stage" class="director-stage panel" hidden></section>
+
     <section id="timeline" class="timeline panel">
-      <div class="panel-title" id="timeline-title">タイムライン</div>
+      <div class="timeline-head">
+        <div class="tool-palette" role="group" aria-label="編集ツール">
+          <button class="tool-btn active" data-tool="select" title="選択 A">A</button>
+          <button class="tool-btn" data-tool="ripple" title="リップルトリム T">⇥</button>
+          <button class="tool-btn" data-tool="roll" title="ロールトリム R">⇆</button>
+          <button class="tool-btn" data-tool="blade" title="ブレード B">✂</button>
+          <button class="tool-btn" data-tool="slip" title="スリップ S">↔</button>
+        </div>
+        <div class="timeline-actions">
+          <button id="btn-marker" class="btn sm">＋ マーカー</button>
+          <button id="btn-detach" class="btn sm">音声をデタッチ</button>
+          <label class="toggle"><input id="toggle-snap" type="checkbox" checked> スナップ</label>
+          <label class="toggle"><input id="toggle-total" type="checkbox"> 全体尺固定</label>
+          <label class="zoom">− <input id="timeline-zoom" type="range" min="24" max="160" value="48"> ＋</label>
+          <span id="timeline-duration" class="duration-chip">—</span>
+        </div>
+      </div>
       <div id="timeline-body" class="timeline-body"></div>
     </section>
+
+    <form id="ai-command" class="ai-command">
+      <span class="spark">✦</span>
+      <input id="ai-command-input" autocomplete="off" placeholder="AIに編集を指示… 例: シーン3を2秒延長して、夕焼けを強く">
+      <button class="btn primary" type="submit">実行</button>
+    </form>
   </main>
 
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
   <div id="modal" class="modal" hidden>
     <div class="modal-card">
-      <div class="modal-head">
-        <h2>新規プロジェクト</h2>
-        <button id="modal-close" class="btn">✕</button>
-      </div>
+      <div class="modal-head"><h2 id="modal-title">新規プロジェクト</h2><button id="modal-close" class="icon-btn">✕</button></div>
       <div id="modal-body"></div>
     </div>
   </div>
-
   <script src="/app.js"></script>
 </body>
 </html>

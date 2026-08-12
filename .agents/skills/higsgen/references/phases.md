@@ -23,8 +23,9 @@
 **入力**: ユーザーの依頼文（または UI が確定済みの brief.md）
 **出力**: `brief.md`（templates/brief.md を埋める）
 
-**UI（ui/server.mjs）から作成されたプロジェクトは brief.md が「ステータス: confirmed」で
-確定済み。その場合このフェーズはスキップし、スタイルキーワードの磨き込みだけ Phase 1 冒頭で行う。**
+**UI（ui/server.mjs）から作成された新規プロジェクトは brief.md が `pending-review` で始まる。
+監督モードでユーザーが企画を承認するまで Phase 1 に進まない。承認後は次の1フェーズだけを
+ヘッドレス実行し、成果物を確認待ちにして停止する。**
 
 1. 依頼から以下を確定する（不明項目は提案値で埋めて明記）:
    - **エンジン**: Seedance 2（15 秒）/ Seedance 2.5（30 秒）/ MiniMax H3（15 秒・2K・無音）
@@ -99,18 +100,23 @@
 
 ## Phase 3 — 絵コンテ（Codex ＝ 絵コンテアーティスト）
 
-**入力**: `story.md`, `characters.md`, `brief.md`（エンジン＝合計尺）
-**出力**: `storyboard.md`
+**入力**: `story.md`, `characters.md`, `brief.md`, `meta.json`（エンジン＝合計尺、`storyboardMode`＝確認形式）
+**出力**: 全形式で `storyboard.md`、`image` / `both` では加えて `assets/frames/storyboard-sheet.svg`（または同名の png/webp/jpg）
 
-1. `references/codex-delegation.md` に従い、templates/codex-storyboard-prompt.md を埋めて
-   Codex を実行。Codex が `storyboard.md` を書く。
+1. `references/codex-delegation.md` に従い、templates/codex-storyboard-prompt.md の
+   `{{storyboard_mode}}` を meta.json の値で埋めて Codex を実行。Codex が全形式で
+   `storyboard.md` を書き、`image` / `both` では全シーンを1枚にまとめた**画付き**の
+   `assets/frames/storyboard-sheet.svg` も作る。画像は文字枠だけではなく、各カットの
+   背景・人物配置・ポーズ・主要アイテム・カメラ構図を描き、動きを矢印で示す。
 2. Claude がレビュー（差し戻し基準）:
    - **カット合計秒数がエンジンの尺（15 or 30 秒）に一致**しているか（±0 秒。1 生成なので厳密）
    - 各カットの尺は Codex の裁量（目安 2〜8 秒）だが、極端な偏りがないか
    - 各カットに「シーン / 登場キャラ / カメラ / 芝居 / セリフ・SE / 秒数 / トランジション」が揃うか
+   - `image` / `both` では画像が1枚だけで、全カットの画が番号順に入り、承認済み
+     キャラシートとの外見一貫性があるか
    - 180度ルール違反・つながらないアクションがないか
    - 冒頭カットで状況設定、ラストカットで感情の着地ができているか
-3. **絵コンテ承認ゲート（必須）**: レビュー通過後、`approvals.json` の `storyboard` を
+3. **絵コンテ承認ゲート（必須）**: 選択形式の全成果物が揃ってレビューを通過した後、`approvals.json` の `storyboard` を
    `{"status": "pending", "feedback": "", "updatedAt": "<ISO8601>"}` にしてユーザー承認を待つ。
    - 対話セッション: 絵コンテの要約を見せて AskUserQuestion で承認/差し戻しを確認
    - UI: ユーザーが「承認」カードで判断する。**ヘッドレス実行時はここで終了**し、
@@ -176,6 +182,11 @@
 **入力**: `assets/clips/main.mp4`, `assets/audio/`
 **出力**: `out/<slug>_final.mp4`
 
+Studio 2 では `storyboard.md` から `timeline.json v2` が自動生成される。シーン長、素材IN/OUT、
+Transform、クロップ、音声、トランジションを非破壊で保存し、旧 `edits.json` は初回読込時に移行する。
+`_ui/ai-requests.json` に pending の依頼がある場合は、対象シーンと承認状態を確認し、クレジットが
+発生する AI 延長・再生成は実行前にクレジットガードを通す。完了後は生成テイクと request status を更新する。
+
 1. 追加音声がない場合: `assets/clips/main.mp4` を `out/<slug>_final.mp4` にコピーして完了。
 2. VO/BGM がある場合: `which ffmpeg` を確認し、音声を合成する
    （音量: セリフ > ナレーション > BGM。BGM は -14〜-18dB 目安でダッキング）。
@@ -185,5 +196,6 @@
    - [ ] カット進行が storyboard.md と一致
    - [ ] キャラの外見が全ショットで一貫
    - [ ] 音声と映像のタイミングが合っている
+   - [ ] timeline.json のシーン合計尺と書き出し尺が一致
 4. 完成ファイルを SendUserFile で送り、消費クレジット合計・ledger の場所を報告する。
    UI 利用時は `out/` に置けば完成動画としてプレビューされる。

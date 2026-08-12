@@ -1,7 +1,7 @@
 #!/bin/bash
 # Phase 5（動画生成）の承認ゲート
 # 使い方: scripts/gate-phase5.sh <slug>
-# 全キャラクター + 絵コンテが approved のときだけ通行証
+# 新ワークフローは企画・ストーリー・全キャラクター・絵コンテ、旧形式は全キャラクター・絵コンテが approved のときだけ通行証
 # projects/<slug>/_ui/phase5-clearance.json を発行する（フックが参照・有効2時間）
 set -euo pipefail
 SLUG="${1:?使い方: $0 <slug>}"
@@ -26,6 +26,13 @@ except Exception as e:
     sys.exit(1)
 
 problems = []
+stages = data.get('stages')
+if stages is not None:
+    labels = {'brief': '企画', 'story': 'ストーリー', 'characters': 'キャラクター', 'storyboard': '絵コンテ'}
+    for key, label in labels.items():
+        entry = stages.get(key) or {}
+        if entry.get('status') != 'approved':
+            problems.append(f'{label}: {entry.get("status", "pending")}')
 chars = data.get('characters') or {}
 if not chars:
     problems.append('キャラクターの承認エントリがありません（Phase 2c 未実施）')

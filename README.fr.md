@@ -100,37 +100,29 @@ Une disposition de montage non linéaire façon Final Cut.
 └────────────────────────────────────────────────────────┘
 ```
 
-### À gauche — Bibliothèque
-Parcourez les vidéos finales, les clips, les feuilles de personnage, les images, l'audio et tous
-les documents. Un clic affiche l'élément en prévisualisation.
+### Espace Réalisateur
+Un parcours centré sur la validation : brief, récit, personnages, storyboard, génération et livraison.
+Les personnages et le storyboard sont comparés et validés dans leur contexte.
 
-### Au centre — Prévisualisation
-Lecteur vidéo, visionneuse d'images, rendu Markdown et entrées d'historique avec le prompt intégral.
+### Espace Montage
+- **Gauche** : médias, scènes, personnages et historique avec prompts complets
+- **Centre** : moniteur, zones de sécurité, grille, transport et timecode
+- **Droite** : `Inspector / AI Director / Review`
+- **Bas** : Magnetic Timeline native aux scènes (V1 / A1 / A2) et barre de commande IA
 
-### À droite — Activité de l'IA
-- **État courant** (indicateur d'activité pendant l'exécution, ou phase en attente de validation)
-- **Graphe du flux** : terminé = coche verte, en attente de validation = pulsation ambre,
-  en cours = pulsation bleue avec connecteur animé
-- **Portes de validation** : valider ou renvoyer personnages et storyboard avec un commentaire
-- **Lancement du pipeline** : estimation du coût, copie de la consigne, exécution headless, journal
-- **Historique de l'IA** : responsable (Claude 🧠 / Codex 🤖 / Higgsfield ⚡), crédits consommés,
-  clic pour afficher le prompt intégral
-
-### En bas — Timeline (avec montage)
-Construite à partir du découpage du storyboard. Cliquer sur un clip déplace la lecture sur ce plan,
-et le plan en cours de lecture est mis en évidence.
+Le storyboard devient un `timeline.json v2` non destructif ; l'ancien `edits.json` est importé au premier chargement.
 
 | Fonction | Description |
 |----------|-------------|
-| **Vitesse** | Retiming de 0,5x à 2x (vidéo et audio ensemble) |
-| **Recadrage** | Rognage en pourcentage sur chaque bord, remis à l'échelle d'origine |
-| **Rognage temporel** | Ajustement des points IN/OUT par pas de 0,1 seconde |
-| **Sourdine** | Coupure du son clip par clip |
-| **Séparer l'audio** | Extraction de la piste audio du programme en MP3 |
-| **Export** | Application du montage par ffmpeg vers `out/<slug>_edit.mp4` |
+| **Durée de scène** | Poignées ou valeur, ripple/roll, verrouillage de la durée totale, stratégie interpolation/extension IA/régénération |
+| **Outils** | Select, Ripple, Roll, Blade, Slip, magnétisme, marqueurs et Undo/Redo |
+| **Transform** | Position, échelle, rotation, opacité et recadrage sur quatre côtés |
+| **Audio** | Forme d'onde, volume, panoramique, fondus, sourdine, séparation et demande de stems IA |
+| **Montage IA** | Extension/régénération de scène, contrôle de continuité, reframe et régénération des dialogues |
+| **Export** | Transform, recadrage, retiming et audio appliqués par ffmpeg vers `out/<slug>_edit.mp4` |
 
-Les modifications sont enregistrées dans `edits.json` (une EDL) ; les clips affichent des badges
-(✂ ⏩1.5x 🔇) ainsi que la durée obtenue (`5s→3.3s`).
+Les demandes IA sont enregistrées dans `_ui/ai-requests.json` et exécutées par un agent HIGSGEN connecté au MCP,
+sous contrôle des validations et des crédits.
 
 ---
 
@@ -235,7 +227,8 @@ HigsGenSutudio/
     ├── brief.md story.md characters.md storyboard.md shotlist.md
     ├── ledger.md / ledger.json      # registre de génération (identifiants, crédits, prompts)
     ├── approvals.json               # état des validations (personnages, storyboard)
-    ├── edits.json                   # montage de la timeline (EDL)
+    ├── timeline.json                # timeline de scènes non destructive Studio 2
+    ├── edits.json                   # ancienne EDL, migrée au premier chargement
     ├── meta.json                    # métadonnées pour l'interface
     ├── assets/{characters,frames,clips,audio}/
     └── out/                         # vidéos terminées
