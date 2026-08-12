@@ -8,6 +8,16 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPlatform } from '../platform/index.mjs';
+import {
+  AI_EDIT_ACTIVE_STATUSES,
+  aiEditQuoteAuthorized,
+  aiEditRule,
+  assertAiEditTransition,
+  buildAiEditWorkerPrompt,
+  normalizeAiEditInput,
+  normalizeLiveQuote,
+  validateAiEditResultShape,
+} from '../platform/ai-edit.mjs';
 import { cinemaCapabilities, normalizeCinemaConfig, normalizeSceneCinema } from '../platform/cinema.mjs';
 import { renderExecutionTask } from '../platform/render-executor.mjs';
 import { normalizeRequestedCharacters } from './project-input.mjs';
@@ -19,7 +29,7 @@ const TEMPLATES_DIR = path.join(ROOT, '.claude', 'skills', 'higsgen', 'templates
 const PUBLIC_DIR = path.join(UI_DIR, 'public');
 const BALANCE_FILE = path.join(ROOT, 'state', 'balance.json');
 const PORT = Number(process.env.PORT ?? 4649);
-const API_VERSION = 8;
+const API_VERSION = 9;
 
 // エンジン定義（Higgsfield MCP の実モデル仕様に基づく。1 生成 = 1 本の動画）
 const ENGINES = {
@@ -129,6 +139,8 @@ const UPLOAD_KINDS = {
 
 // 実行中の headless ジョブ（slug → { proc, startedAt }）
 const runningJobs = new Map();
+// 実行中のP3 AI編集worker（slug → { proc, requestId, startedAt }）
+const runningAiEdits = new Map();
 // 実行中の書き出しジョブ（slug → { startedAt }）
 const runningRenders = new Map();
 
@@ -323,9 +335,9 @@ const projectSummary = async (slug) => {
     meta,
     phases,
     generation,
-    running: runningJobs.has(slug),
-    runningTarget: runningJobs.get(slug)?.target ?? null,
-    runningJobId: runningJobs.get(slug)?.jobId ?? null,
+    running: runningJobs.has(slug) || runningAiEdits.has(slug),
+    runningTarget: runningJobs.get(slug)?.target ?? (runningAiEdits.has(slug) ? 'ai-edit' : null),
+    runningJobId: runningJobs.get(slug)?.jobId ?? runningAiEdits.get(slug)?.jobId ?? null,
   };
 };
 
@@ -582,11 +594,37 @@ const ffprobeMedia = (src) =>
     proc.on('error', reject);
   });
 
+const ffprobeAudio = (src) =>
+  new Promise((resolve, reject) => {
+    const proc = spawn(FFPROBE, ['-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', src]);
+    const chunks = [];
+    proc.stdout.on('data', (chunk) => chunks.push(chunk));
+    proc.on('close', (code) => {
+      try {
+        const data = JSON.parse(Buffer.concat(chunks).toString());
+        if (code !== 0 || !data.streams?.some((stream) => stream.codec_type === 'audio')) throw new Error('audio stream not found');
+        resolve({ duration: Number(data.format?.duration) || null });
+      } catch (error) {
+        reject(new Error(`音声ファイルを検証できません: ${error.message}`));
+      }
+    });
+    proc.on('error', reject);
+  });
+
 const sourceVideoOf = (dir, relative = 'assets/clips/main.mp4') => {
   if (typeof relative !== 'string') return null;
   const resolved = path.resolve(dir, relative);
   const rootPrefix = `${path.resolve(dir)}${path.sep}`;
   if (!resolved.startsWith(rootPrefix) || !UPLOAD_KINDS.video.extensions.includes(path.extname(resolved).toLowerCase())) return null;
+  return existsSync(resolved) ? resolved : null;
+};
+
+const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.flac']);
+const sourceAudioOf = (dir, relative) => {
+  if (typeof relative !== 'string' || !relative) return null;
+  const resolved = path.resolve(dir, relative);
+  const rootPrefix = `${path.resolve(dir)}${path.sep}`;
+  if (!resolved.startsWith(rootPrefix) || !AUDIO_EXTENSIONS.has(path.extname(resolved).toLowerCase())) return null;
   return existsSync(resolved) ? resolved : null;
 };
 
@@ -647,7 +685,10 @@ const startRender = async (slug, segments, canvas = {}) => {
           vf.push(`fade=t=in:st=0:d=${fade}`, `fade=t=out:st=${Math.max(0, segmentDuration - fade)}:d=${fade}`);
         }
         const audio = s.audio ?? {};
-        if (hasAudio) {
+        const replacementAudio = [audio.asset, ...Object.values(audio.stems ?? {})]
+          .map((asset) => sourceAudioOf(dir, asset))
+          .filter(Boolean);
+        if (hasAudio || replacementAudio.length > 0) {
           af.push(`volume=${audio.muted || s.mute ? 0 : Number(audio.volume ?? 1)}`);
           if (Number(audio.pan ?? 0) !== 0) af.push(`stereotools=balance_in=${Number(audio.pan)}`);
           if (Number(audio.fadeIn ?? 0) > 0) af.push(`afade=t=in:st=0:d=${Number(audio.fadeIn)}`);
@@ -659,10 +700,19 @@ const startRender = async (slug, segments, canvas = {}) => {
         vf.push(`scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`, `pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black`, 'setsar=1', 'format=yuv420p');
         const seg = path.join(tmp, `seg-${String(i).padStart(2, '0')}.mp4`);
         const args = ['-y', '-ss', String(s.start), '-to', String(s.end), '-i', src];
-        if (!hasAudio) args.push('-f', 'lavfi', '-t', String(segmentDuration), '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
+        for (const audioSource of replacementAudio) args.push('-i', audioSource);
+        if (!hasAudio && replacementAudio.length === 0) args.push('-f', 'lavfi', '-t', String(segmentDuration), '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
         args.push('-vf', vf.join(','));
-        if (hasAudio && af.length > 0) args.push('-af', af.join(','));
-        args.push('-map', '0:v:0', '-map', hasAudio ? '0:a:0?' : '1:a:0', '-t', String(segmentDuration));
+        let audioMap = hasAudio ? '0:a:0?' : '1:a:0';
+        if (replacementAudio.length > 0) {
+          const inputs = replacementAudio.map((_, index) => `[${index + 1}:a:0]`).join('');
+          const mix = replacementAudio.length > 1
+            ? `${inputs}amix=inputs=${replacementAudio.length}:duration=longest:normalize=0${af.length ? `,${af.join(',')}` : ''}`
+            : `${inputs}${af.length ? af.join(',') : 'anull'}`;
+          args.push('-filter_complex', `${mix}[aout]`);
+          audioMap = '[aout]';
+        } else if (hasAudio && af.length > 0) args.push('-af', af.join(','));
+        args.push('-map', '0:v:0', '-map', audioMap, '-t', String(segmentDuration));
         args.push('-r', '24', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2', seg);
         log.write(`\n--- seg ${i + 1}/${segments.length}: ${JSON.stringify(s)} ---\n`);
         await runFfmpeg(args, log);
@@ -753,8 +803,196 @@ const workflowStageReady = async (dir, stage) => {
   return true;
 };
 
+const aiRequestsPath = (slug) => path.join(PROJECTS_DIR, slug, '_ui', 'ai-requests.json');
+const readAiRequests = async (slug) => (await readJsonIfExists(aiRequestsPath(slug))) ?? [];
+const writeAiRequests = async (slug, requests) => {
+  await mkdir(path.dirname(aiRequestsPath(slug)), { recursive: true });
+  await writeJson(aiRequestsPath(slug), requests.slice(0, 200));
+};
+
+const aiEditApprovalsReady = (approvals) => {
+  if (approvals?.stages) return WORKFLOW_STAGES.every((stage) => approvals.stages[stage]?.status === 'approved');
+  const characters = Object.values(approvals?.characters ?? {});
+  return characters.length > 0 && characters.every((character) => character.status === 'approved') && approvals?.storyboard?.status === 'approved';
+};
+
+const aiEditFile = async (slug, candidate, label) => {
+  const raw = String(candidate ?? '').trim();
+  if (!raw) {
+    const error = new Error(`${label}が必要です`);
+    error.statusCode = 422;
+    throw error;
+  }
+  const projectDir = path.resolve(PROJECTS_DIR, slug);
+  const resolved = path.resolve(path.isAbsolute(raw) ? raw : raw.startsWith('projects/') ? path.join(ROOT, raw) : path.join(projectDir, raw));
+  if (resolved !== projectDir && !resolved.startsWith(`${projectDir}${path.sep}`)) {
+    const error = new Error(`${label}は対象プロジェクト内のファイルに限定されます`);
+    error.statusCode = 422;
+    throw error;
+  }
+  const info = await stat(resolved).catch(() => null);
+  if (!info?.isFile() || info.size === 0) {
+    const error = new Error(`${label}が実在しないか空です`);
+    error.statusCode = 422;
+    throw error;
+  }
+  return {
+    absolute: resolved,
+    workspacePath: path.relative(ROOT, resolved).split(path.sep).join('/'),
+    projectPath: path.relative(projectDir, resolved).split(path.sep).join('/'),
+  };
+};
+
+const validateAiEditCompletion = async (slug, request, result) => {
+  validateAiEditResultShape(request, result);
+  if (request.requiresLiveQuote) {
+    const quote = normalizeLiveQuote(request.quote);
+    if (!aiEditQuoteAuthorized(request, quote)) {
+      const error = new Error('クレジット上限超過の明示承認が必要です');
+      error.statusCode = 409;
+      throw error;
+    }
+  }
+  const normalized = structuredClone(result);
+  if (['video', 'audio'].includes(request.resultKind)) {
+    const file = await aiEditFile(slug, result.localPath, request.resultKind === 'video' ? '生成動画' : '生成音声');
+    if (request.resultKind === 'audio') await ffprobeAudio(file.absolute);
+    normalized.localPath = file.workspacePath;
+    normalized.projectPath = file.projectPath;
+  } else if (request.resultKind === 'report') {
+    const file = await aiEditFile(slug, result.reportPath, '連続性レポート');
+    normalized.reportPath = file.workspacePath;
+    normalized.projectPath = file.projectPath;
+  } else if (request.resultKind === 'stems') {
+    normalized.outputs = {};
+    for (const [name, output] of Object.entries(result.outputs ?? {})) {
+      if (!output) continue;
+      const file = await aiEditFile(slug, output, `${name}ステム`);
+      await ffprobeAudio(file.absolute);
+      normalized.outputs[name] = file.workspacePath;
+    }
+  }
+  return normalized;
+};
+
+const applyAiEditResult = async (slug, request) => {
+  if (!request.sceneId || request.resultKind === 'report') return;
+  const timelinePath = path.join(PROJECTS_DIR, slug, 'timeline.json');
+  const timeline = await readJsonIfExists(timelinePath);
+  const scene = timeline?.scenes?.find((item) => item.id === request.sceneId);
+  if (!scene) {
+    const error = new Error(`タイムラインにシーン ${request.sceneId} がありません`);
+    error.statusCode = 409;
+    throw error;
+  }
+  if (request.resultKind === 'video') {
+    const source = await aiEditFile(slug, request.result.localPath, '生成動画');
+    const probe = await ffprobeMedia(source.absolute);
+    const mediaDuration = Math.max(0.2, Number(probe.duration || request.targetDuration || scene.duration));
+    const duration = round3(Math.min(mediaDuration, Number(request.targetDuration || mediaDuration)));
+    scene.source = { asset: source.projectPath, in: 0, out: duration };
+    scene.sourceDuration = duration;
+    scene.duration = duration;
+    scene.lengthStrategy = 'auto';
+    scene.takeId = request.result.jobId ?? scene.takeId;
+  } else if (request.resultKind === 'audio') {
+    const source = await aiEditFile(slug, request.result.localPath, '生成音声');
+    scene.audio = { ...scene.audio, enabled: true, detached: true, muted: false, asset: source.projectPath, stems: {} };
+    if (request.result.dialogue) scene.dialogue = String(request.result.dialogue);
+  } else if (request.resultKind === 'stems') {
+    scene.audio = {
+      ...scene.audio,
+      detached: true,
+      asset: null,
+      stems: Object.fromEntries(Object.entries(request.result.outputs ?? {}).map(([name, output]) => [name, path.relative(path.join(PROJECTS_DIR, slug), path.join(ROOT, output)).split(path.sep).join('/')])),
+    };
+  }
+  scene.aiEditHistory ??= [];
+  scene.aiEditHistory.push({ requestId: request.id, type: request.type, completedAt: request.updatedAt });
+  timeline.updatedAt = new Date().toISOString();
+  await writeJson(timelinePath, timeline);
+};
+
+const syncAiEditJob = async (request, status, patch = {}) => {
+  if (!request.platformJobId) return;
+  const durableStatus = { queued: 'queued', running: 'running', 'needs-approval': 'needs-approval', completed: 'succeeded', cancelled: 'cancelled', failed: 'failed' }[status];
+  await platform.service.updateJob(request.platformJobId, {
+    status: durableStatus,
+    progress: status === 'completed' ? 1 : status === 'running' ? 0.1 : 0,
+    result: status === 'completed' ? request.result : patch.result,
+    error: patch.error ?? (status === 'running' ? '' : undefined),
+    attempts: request.attempts,
+    startedAt: status === 'running' ? request.startedAt : undefined,
+    finishedAt: ['completed', 'cancelled', 'failed'].includes(status) ? request.updatedAt : undefined,
+  }, platform.service.localUserId);
+};
+
+const startNextAiEditWorker = async (slug) => {
+  if (runningJobs.has(slug) || runningAiEdits.has(slug)) return { ok: false, deferred: true };
+  const requests = await readAiRequests(slug);
+  const next = [...requests].reverse().find((request) => ['queued', 'pending'].includes(request.status));
+  return next ? startAiEditWorker(slug, next.id) : { ok: false, empty: true };
+};
+
+const startAiEditWorker = async (slug, requestId) => {
+  if (runningJobs.has(slug) || runningAiEdits.has(slug)) return { ok: false, deferred: true };
+  const requests = await readAiRequests(slug);
+  const index = requests.findIndex((request) => request.id === requestId);
+  if (index < 0) return { ok: false, error: 'not-found' };
+  const request = requests[index];
+  if (!['queued', 'pending'].includes(request.status)) return { ok: false, error: `not-queued:${request.status}` };
+  assertAiEditTransition(request.status, 'running');
+  request.status = 'running';
+  request.attempts = Number(request.attempts ?? 0) + 1;
+  request.startedAt = new Date().toISOString();
+  request.updatedAt = request.startedAt;
+  request.error = null;
+  request.logPath = `_ui/ai-edit-${request.id}.log`;
+  requests[index] = request;
+  await writeAiRequests(slug, requests);
+  await syncAiEditJob(request, 'running');
+  const logPath = path.join(PROJECTS_DIR, slug, request.logPath);
+  await writeFile(logPath, `=== P3 AI edit ${request.startedAt} / ${request.type} ===\n`, 'utf-8');
+  const proc = spawn(process.env.HIGSGEN_CLAUDE_BIN || 'claude', ['-p', buildAiEditWorkerPrompt({ slug, request, port: PORT }), '--permission-mode', 'acceptEdits'], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const append = (chunk) => writeFile(logPath, chunk, { flag: 'a' }).catch(() => {});
+  proc.stdout.on('data', append);
+  proc.stderr.on('data', append);
+  let finished = false;
+  const finish = async (code, launchError = null) => {
+    if (finished) return;
+    finished = true;
+    append(`\n=== 終了 (${launchError ? launchError.message : `exit ${code}`}) ===\n`);
+    try {
+      const current = await readAiRequests(slug);
+      const currentIndex = current.findIndex((item) => item.id === request.id);
+      if (currentIndex >= 0 && current[currentIndex].status === 'running') {
+        current[currentIndex] = {
+          ...current[currentIndex],
+          status: 'failed',
+          error: launchError?.message ?? `AI編集workerが完了結果を返さず終了しました (exit ${code})`,
+          updatedAt: new Date().toISOString(),
+        };
+        await writeAiRequests(slug, current);
+        await syncAiEditJob(current[currentIndex], 'failed', { error: current[currentIndex].error });
+      }
+    } catch (error) {
+      append(`\n=== 状態同期失敗: ${error.message} ===\n`);
+    } finally {
+      runningAiEdits.delete(slug);
+      setTimeout(() => startNextAiEditWorker(slug).catch((error) => console.error(`AI edit queue failed: ${error.message}`)), 0);
+    }
+  };
+  proc.on('close', (code) => finish(code));
+  proc.on('error', (error) => finish(null, error));
+  runningAiEdits.set(slug, { proc, requestId: request.id, jobId: request.platformJobId, startedAt: Date.now() });
+  return { ok: true, jobId: request.platformJobId, requestId: request.id };
+};
+
 const startHeadlessRun = async (slug, target = 'auto', feedback = '', executionId = '') => {
-  if (runningJobs.has(slug)) return { ok: false, error: 'already-running' };
+  if (runningJobs.has(slug) || runningAiEdits.has(slug)) return { ok: false, error: 'already-running' };
   if (![...WORKFLOW_STAGES, 'video', 'auto'].includes(target)) return { ok: false, error: 'unknown-target' };
   const dir = path.join(PROJECTS_DIR, slug);
   let production = await platform.service.findProductionByLegacySlug(slug);
@@ -834,6 +1072,7 @@ const startHeadlessRun = async (slug, target = 'auto', feedback = '', executionI
       }).catch(() => {});
     } finally {
       runningJobs.delete(slug);
+      setTimeout(() => startNextAiEditWorker(slug).catch((error) => console.error(`AI edit queue failed: ${error.message}`)), 0);
     }
   });
   proc.on('error', async (err) => {
@@ -854,6 +1093,7 @@ const startHeadlessRun = async (slug, target = 'auto', feedback = '', executionI
       append(`\n=== ジョブ状態の同期失敗: ${syncError.message} ===\n`);
     } finally {
       runningJobs.delete(slug);
+      setTimeout(() => startNextAiEditWorker(slug).catch((error) => console.error(`AI edit queue failed: ${error.message}`)), 0);
     }
   });
   runningJobs.set(slug, { proc, target, jobId: durableJob.id, startedAt: Date.now() });
@@ -1102,7 +1342,7 @@ const handleApi = async (req, res, url) => {
     if (req.method === 'POST' && parts[3] === 'cinema-executions' && parts.length === 4) {
       try {
         const body = await readBody(req);
-        if (runningJobs.has(slug)) return json(res, 409, { error: 'このプロジェクトではAI workerが既に実行中です' });
+        if (runningJobs.has(slug) || runningAiEdits.has(slug)) return json(res, 409, { error: 'このプロジェクトではAI workerが既に実行中です' });
         await platform.importLegacyProject(slug);
         const production = await platform.service.findProductionByLegacySlug(slug);
         if (!production) return json(res, 409, { error: 'Production Graphへの移行が必要です' });
@@ -1116,7 +1356,7 @@ const handleApi = async (req, res, url) => {
     if (req.method === 'POST' && parts[3] === 'cinema-executions' && parts[4] && parts[5] === 'authorize') {
       try {
         const body = await readBody(req);
-        if (runningJobs.has(slug)) return json(res, 409, { error: 'AI workerの終了を待ってから超過承認を再実行してください' });
+        if (runningJobs.has(slug) || runningAiEdits.has(slug)) return json(res, 409, { error: 'AI workerの終了を待ってから超過承認を再実行してください' });
         const execution = await platform.service.authorizeCinemaExecution(parts[4], body, platform.service.localUserId);
         const worker = await startHeadlessRun(slug, 'video', '', execution.id);
         return json(res, 200, { ok: true, execution, worker });
@@ -1134,64 +1374,152 @@ const handleApi = async (req, res, url) => {
         return json(res, Number(error.statusCode ?? 500), { error: error.message });
       }
     }
-    // AIネイティブ編集依頼。MCPを持つエージェントが処理するまで pending として可視化する。
-    if (req.method === 'POST' && parts[3] === 'ai-requests') {
+    // P3 AIネイティブ編集。依頼を耐久化し、Claude workerを自動起動する。
+    if (req.method === 'POST' && parts[3] === 'ai-requests' && parts.length === 4) {
       const body = await readBody(req);
-      const allowed = ['extend', 'regenerate', 'continuity', 'stem-separate', 'dialogue-rewrite', 'reframe', 'object-remove'];
-      const type = String(body.type ?? '');
-      if (!allowed.includes(type)) return json(res, 422, { error: `未対応のAI編集: ${type}` });
-      const requestsPath = path.join(PROJECTS_DIR, slug, '_ui', 'ai-requests.json');
-      const requests = (await readJsonIfExists(requestsPath)) ?? [];
+      const meta = (await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'meta.json'))) ?? {};
+      let normalized;
+      try {
+        normalized = normalizeAiEditInput(body, { engine: meta.engine, creditLimit: meta.creditLimit });
+      } catch (error) {
+        return json(res, Number(error.statusCode ?? 422), { error: error.message });
+      }
+      const rule = aiEditRule(normalized.type);
+      if (rule.resultKind !== 'report' && !normalized.sceneId) return json(res, 422, { error: 'このAI編集にはsceneIdが必要です' });
+      const timeline = await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'timeline.json'));
+      if (normalized.sceneId && !timeline?.scenes?.some((scene) => scene.id === normalized.sceneId)) {
+        return json(res, 422, { error: `タイムラインにシーン ${normalized.sceneId} がありません` });
+      }
+      if (rule.requiresApproval) {
+        const approvals = await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'approvals.json'));
+        if (!aiEditApprovalsReady(approvals)) return json(res, 409, { error: '生成系AI編集には企画・ストーリー・全キャラクター・絵コンテの承認が必要です' });
+      }
+      await platform.importLegacyProject(slug);
+      const production = await platform.service.findProductionByLegacySlug(slug);
+      const now = new Date().toISOString();
       const request = {
         id: randomUUID(),
-        type,
-        sceneId: body.sceneId ? String(body.sceneId) : null,
-        instruction: String(body.instruction ?? ''),
-        targetDuration: Number.isFinite(body.targetDuration) ? Number(body.targetDuration) : null,
-        engine: String(body.engine ?? ''),
-        estimatedCredits: Number.isFinite(body.estimatedCredits) ? Number(body.estimatedCredits) : null,
-        references: body.references && typeof body.references === 'object' ? body.references : null,
-        status: 'pending',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        ...normalized,
+        status: 'queued',
+        quote: null,
+        overageApprovedBy: null,
+        attempts: 0,
+        result: null,
+        error: null,
+        createdAt: now,
+        updatedAt: now,
       };
-      requests.unshift(request);
-      await writeJson(requestsPath, requests.slice(0, 200));
-      const production = await platform.service.findProductionByLegacySlug(slug);
       const durableJob = await platform.service.createJob({
         productionId: production?.id,
         type: 'ai-edit',
-        target: type,
+        target: request.type,
         status: 'queued',
-        payload: { requestId: request.id, sceneId: request.sceneId, instruction: request.instruction },
-      });
+        payload: { requestId: request.id, sceneId: request.sceneId, instruction: request.instruction, resultKind: request.resultKind },
+      }, platform.service.localUserId);
       request.platformJobId = durableJob.id;
-      await writeJson(requestsPath, requests.slice(0, 200));
-      const requestPrompt = `/higsgen projects/${slug} のAI編集依頼 ${request.id} を処理してください。_ui/ai-requests.json と timeline.json を読み、承認・クレジットガードを守って実行し、結果とステータスを更新してください。`;
-      return json(res, 201, { ok: true, request, jobId: durableJob.id, runPrompt: requestPrompt });
+      const requests = await readAiRequests(slug);
+      requests.unshift(request);
+      await writeAiRequests(slug, requests);
+      const worker = await startNextAiEditWorker(slug);
+      const latest = (await readAiRequests(slug)).find((item) => item.id === request.id) ?? request;
+      return json(res, 201, { ok: true, request: latest, jobId: durableJob.id, worker });
     }
-    if (req.method === 'PATCH' && parts[3] === 'ai-requests' && parts[4]) {
+    if (req.method === 'GET' && parts[3] === 'ai-requests' && parts[4] && parts.length === 5) {
+      const request = (await readAiRequests(slug)).find((item) => item.id === parts[4]);
+      return request ? json(res, 200, { request }) : json(res, 404, { error: 'AI編集依頼が見つかりません' });
+    }
+    if (req.method === 'POST' && parts[3] === 'ai-requests' && parts[4] && parts[5] === 'authorize' && parts.length === 6) {
       const body = await readBody(req);
-      const requestsPath = path.join(PROJECTS_DIR, slug, '_ui', 'ai-requests.json');
-      const requests = (await readJsonIfExists(requestsPath)) ?? [];
+      const requests = await readAiRequests(slug);
       const index = requests.findIndex((request) => request.id === parts[4]);
       if (index < 0) return json(res, 404, { error: 'AI編集依頼が見つかりません' });
-      const status = String(body.status ?? '');
-      if (!['pending', 'running', 'needs-approval', 'completed', 'failed', 'cancelled'].includes(status)) {
-        return json(res, 422, { error: 'AI編集依頼のstatusが不正です' });
+      const current = requests[index];
+      if (body.confirm !== true || current.status !== 'needs-approval' || !current.quote?.live || current.quote.credits <= current.creditLimit) {
+        return json(res, 409, { error: '上限超過の明示承認が必要です' });
       }
-      requests[index] = { ...requests[index], status, result: body.result ?? requests[index].result, updatedAt: new Date().toISOString() };
-      await writeJson(requestsPath, requests);
-      if (requests[index].platformJobId) {
-        const durableStatus = { completed: 'succeeded', cancelled: 'cancelled', failed: 'failed', running: 'running', pending: 'queued', 'needs-approval': 'needs-approval' }[status];
-        await platform.service.updateJob(requests[index].platformJobId, {
-          status: durableStatus,
-          progress: status === 'completed' ? 1 : undefined,
-          result: body.result,
-          finishedAt: ['completed', 'cancelled', 'failed'].includes(status) ? new Date().toISOString() : undefined,
-        });
+      assertAiEditTransition(current.status, 'queued');
+      requests[index] = {
+        ...current,
+        status: 'queued',
+        overageApprovedBy: platform.service.localUserId,
+        overageApprovedAt: new Date().toISOString(),
+        overageApprovedCredits: current.quote.credits,
+        updatedAt: new Date().toISOString(),
+      };
+      await writeAiRequests(slug, requests);
+      await syncAiEditJob(requests[index], 'queued');
+      const worker = await startNextAiEditWorker(slug);
+      return json(res, 200, { ok: true, request: requests[index], worker });
+    }
+    if (req.method === 'POST' && parts[3] === 'ai-requests' && parts[4] && parts[5] === 'cancel' && parts.length === 6) {
+      const requests = await readAiRequests(slug);
+      const index = requests.findIndex((request) => request.id === parts[4]);
+      if (index < 0) return json(res, 404, { error: 'AI編集依頼が見つかりません' });
+      if (!AI_EDIT_ACTIVE_STATUSES.includes(requests[index].status) && requests[index].status !== 'pending') {
+        return json(res, 409, { error: `status=${requests[index].status} の依頼はキャンセルできません` });
       }
+      assertAiEditTransition(requests[index].status, 'cancelled');
+      requests[index] = { ...requests[index], status: 'cancelled', updatedAt: new Date().toISOString() };
+      await writeAiRequests(slug, requests);
+      await syncAiEditJob(requests[index], 'cancelled');
+      const active = runningAiEdits.get(slug);
+      if (active?.requestId === requests[index].id) active.proc.kill('SIGTERM');
       return json(res, 200, { ok: true, request: requests[index] });
+    }
+    if (req.method === 'PATCH' && parts[3] === 'ai-requests' && parts[4] && parts.length === 5) {
+      const body = await readBody(req);
+      const requests = await readAiRequests(slug);
+      const index = requests.findIndex((request) => request.id === parts[4]);
+      if (index < 0) return json(res, 404, { error: 'AI編集依頼が見つかりません' });
+      const current = requests[index];
+      let status;
+      try {
+        status = assertAiEditTransition(current.status, body.status);
+      } catch (error) {
+        return json(res, Number(error.statusCode ?? 422), { error: error.message });
+      }
+      if (current.status === 'needs-approval' && status === 'queued') return json(res, 409, { error: '専用のauthorize APIで明示承認してください' });
+      let quote = current.quote;
+      try {
+        if (body.quote != null) quote = normalizeLiveQuote(body.quote);
+        if (status === 'needs-approval') {
+          if (!current.requiresLiveQuote) throw Object.assign(new Error('この編集にクレジット承認は不要です'), { statusCode: 409 });
+          quote = normalizeLiveQuote(quote);
+          if (quote.credits <= current.creditLimit) throw Object.assign(new Error('実測値が上限内のため承認待ちにできません'), { statusCode: 409 });
+        }
+        if (status === 'completed' && current.requiresLiveQuote) quote = normalizeLiveQuote(quote);
+      } catch (error) {
+        return json(res, Number(error.statusCode ?? 422), { error: error.message });
+      }
+      const updatedAt = new Date().toISOString();
+      const candidate = {
+        ...current,
+        status,
+        quote,
+        overageApprovedBy: status === 'needs-approval' ? null : current.overageApprovedBy,
+        overageApprovedAt: status === 'needs-approval' ? null : current.overageApprovedAt,
+        overageApprovedCredits: status === 'needs-approval' ? null : current.overageApprovedCredits,
+        error: status === 'failed' ? String(body.error ?? 'AI編集に失敗しました') : null,
+        updatedAt,
+      };
+      if (status === 'completed') {
+        try {
+          if (candidate.requiresApproval) {
+            const approvals = await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'approvals.json'));
+            if (!aiEditApprovalsReady(approvals)) throw Object.assign(new Error('完了反映前に制作承認が取り消されました'), { statusCode: 409 });
+          }
+          candidate.result = await validateAiEditCompletion(slug, candidate, body.result);
+          candidate.actualCredits = Number.isFinite(Number(candidate.result.credits)) ? Number(candidate.result.credits) : candidate.quote?.credits ?? 0;
+          await applyAiEditResult(slug, candidate);
+          await platform.importLegacyProject(slug);
+        } catch (error) {
+          return json(res, Number(error.statusCode ?? 422), { error: error.message });
+        }
+      }
+      requests[index] = candidate;
+      await writeAiRequests(slug, requests);
+      await syncAiEditJob(candidate, status, { error: candidate.error, result: candidate.result });
+      return json(res, 200, { ok: true, request: candidate });
     }
     // 承認/差し戻し（type: stage | character | storyboard）。パイプラインは approvals.json を読んで再生成を判断する
     if (req.method === 'POST' && parts[3] === 'approvals') {
@@ -1346,10 +1674,59 @@ const resumeGenerationWorkers = async () => {
   const resumable = state.cinemaExecutions.filter((execution) => ['quoting', 'queued', 'generating'].includes(execution.status));
   for (const execution of resumable) {
     const production = state.productions.find((item) => item.id === execution.productionId);
-    if (!production?.legacyProjectSlug || runningJobs.has(production.legacyProjectSlug)) continue;
+    if (!production?.legacyProjectSlug || runningJobs.has(production.legacyProjectSlug) || runningAiEdits.has(production.legacyProjectSlug)) continue;
     await startHeadlessRun(production.legacyProjectSlug, 'video', '', execution.id).catch((error) => {
       console.error(`Generation worker resume failed: ${error.message}`);
     });
+  }
+};
+
+const resumeAiEditWorkers = async () => {
+  const entries = await readdir(PROJECTS_DIR, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !isValidSlug(entry.name)) continue;
+    const slug = entry.name;
+    const requests = await readAiRequests(slug);
+    if (!requests.some((request) => ['pending', 'queued', 'running'].includes(request.status))) continue;
+    const meta = (await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'meta.json'))) ?? {};
+    await platform.importLegacyProject(slug);
+    const production = await platform.service.findProductionByLegacySlug(slug);
+    let changed = false;
+    for (let index = 0; index < requests.length; index += 1) {
+      const request = requests[index];
+      if (!['pending', 'queued', 'running'].includes(request.status)) continue;
+      let normalized;
+      try {
+        normalized = normalizeAiEditInput(request, { engine: meta.engine, creditLimit: meta.creditLimit });
+      } catch (error) {
+        requests[index] = { ...request, status: 'failed', error: `再開できません: ${error.message}`, updatedAt: new Date().toISOString() };
+        changed = true;
+        continue;
+      }
+      requests[index] = {
+        ...request,
+        ...normalized,
+        status: 'queued',
+        attempts: Number(request.attempts ?? 0),
+        error: request.status === 'running' ? 'Studio再起動のため再キューしました' : request.error ?? null,
+        updatedAt: new Date().toISOString(),
+      };
+      if (!request.platformJobId && production) {
+        const job = await platform.service.createJob({
+          productionId: production.id,
+          type: 'ai-edit',
+          target: normalized.type,
+          status: 'queued',
+          payload: { requestId: request.id, sceneId: normalized.sceneId, instruction: normalized.instruction, resultKind: normalized.resultKind },
+        }, platform.service.localUserId);
+        requests[index].platformJobId = job.id;
+      } else if (request.platformJobId) {
+        await syncAiEditJob(requests[index], 'queued').catch(() => {});
+      }
+      changed = true;
+    }
+    if (changed) await writeAiRequests(slug, requests);
+    await startNextAiEditWorker(slug).catch((error) => console.error(`AI edit worker resume failed: ${error.message}`));
   }
 };
 
@@ -1375,7 +1752,11 @@ const runLocalRenderWorker = async () => {
 const localRenderTimer = setInterval(runLocalRenderWorker, 2000);
 localRenderTimer.unref();
 runLocalRenderWorker();
-resumeGenerationWorkers();
+const resumeWorkers = async () => {
+  await resumeGenerationWorkers();
+  await resumeAiEditWorkers();
+};
+resumeWorkers().catch((error) => console.error(`Worker resume failed: ${error.message}`));
 
 server.on('error', (error) => {
   if (error.code === 'EADDRINUSE') {

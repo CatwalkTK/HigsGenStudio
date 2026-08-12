@@ -38,6 +38,13 @@ description: キャラクターを使ったストーリー動画（アニメ・�
 3. 必要な Higgsfield MCP ツールのスキーマを ToolSearch で**一括ロード**する
    （references/higgsfield-handoff.md の冒頭にロードリストあり）。
 
+### P3 AI編集workerとして呼ばれた場合
+
+プロンプトに「P3 AI編集worker」と依頼IDがある場合は、通常の全フェーズ進行ではなく、その依頼だけを処理する。
+指定されたStudio APIで最新状態を読み、生成系編集は全承認・`get_cost: true`・`use_unlim: false`を確認する。
+上限超過時は`needs-approval`を返して生成せず終了する。成功・失敗とも台帳へ記録し、成果物をprojects配下へ
+保存してから、job_id・ledgerRecorded・ローカルパスをAPIへ返す。`timeline.json`はworkerが直接変更しない。
+
 ## フェーズ一覧
 
 | Phase | 担当 | 成果物 | ゲート（次へ進む条件） |

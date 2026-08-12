@@ -706,8 +706,11 @@ const applyInspector = () => {
   });
 };
 
+const AI_REQUEST_ACTIVE = new Set(['queued', 'running', 'needs-approval', 'pending']);
+const AI_REQUEST_LABELS = { queued: '実行待ち', running: '自動実行中', 'needs-approval': 'クレジット承認待ち', completed: '完了', failed: '失敗', cancelled: 'キャンセル', pending: '移行待ち' };
+
 const renderAiSummary = (p) => {
-  const pending = (p.aiRequests ?? []).filter((request) => ['pending', 'running', 'needs-approval'].includes(request.status));
+  const pending = (p.aiRequests ?? []).filter((request) => AI_REQUEST_ACTIVE.has(request.status));
   return `<div class="ai-summary"><strong>${pending.length ? `${pending.length}件のAI編集` : 'AIは待機中'}</strong><p>${approvalReady(p) ? '企画から絵コンテまで承認済みです。' : '生成前の承認が必要です。'}</p><div class="credit-row"><span>Seedance 2</span><b>67.5 cr</b></div><div class="credit-row"><span>MiniMax H3</span><b>60 cr</b></div></div>`;
 };
 
@@ -717,11 +720,13 @@ const renderAiPanel = () => {
   body.innerHTML = `<div class="ai-orb"><span>✦</span><div><strong>AI Director</strong><small>${requests.some((r) => r.status === 'running') ? '処理中' : '指示を待っています'}</small></div></div>
     ${scene ? `<section class="ai-card"><span class="eyebrow">選択中</span><h3>Scene ${scene.number} · ${esc(scene.name)}</h3><p>現在 ${scene.duration.toFixed(1)}秒 / 素材 ${sourceDuration(scene).toFixed(1)}秒</p><div class="strategy-callout"><strong>${strategyLabel(scene)}</strong><span>${scene.lengthStrategy === 'ai-extend' ? 'AI延長を実行すると追加クレジットが発生します。' : scene.lengthStrategy === 'regenerate' ? '新しい尺でシーンを再生成します。' : 'ローカル処理で変更できます。'}</span></div><div class="button-row"><button id="ai-extend-one" class="btn">＋1秒延長</button><button id="ai-regenerate" class="btn">再生成</button></div></section>` : ''}
     <section class="ai-card"><h3>AI編集ツール</h3><div class="ai-action-grid"><button data-ai="continuity">連続性チェック</button><button data-ai="stem-separate">AIステム分離</button><button data-ai="reframe">9:16へリフレーム</button><button data-ai="dialogue-rewrite">セリフを書き換え</button></div></section>
-    <section class="ai-card"><h3>アクティビティ</h3><div class="request-list">${requests.map((request) => `<div class="request-row"><span class="request-state ${request.status}"></span><div><strong>${aiTypeLabel(request.type)}${request.sceneId ? ` · ${esc(request.sceneId)}` : ''}</strong><small>${esc(request.instruction || '')}</small></div><span>${request.estimatedCredits == null ? '—' : `~${request.estimatedCredits}cr`}</span></div>`).join('') || '<div class="empty">まだ依頼はありません</div>'}</div></section>
+    <section class="ai-card"><h3>アクティビティ</h3><div class="request-list">${requests.map(renderAiRequest).join('') || '<div class="empty">まだ依頼はありません</div>'}</div></section>
     <section class="ai-card cost-card">${renderAiSummary(p)}</section>`;
   $('#ai-extend-one')?.addEventListener('click', () => queueAiRequest('extend', scene, { targetDuration: round3(scene.duration + 1), instruction: '動きと連続性を保ちながら1秒延長' }));
   $('#ai-regenerate')?.addEventListener('click', () => queueAiRequest('regenerate', scene, { targetDuration: scene.duration, instruction: scene.prompt || '現在の絵コンテとキャラクターを維持して再生成' }));
   $$('[data-ai]', body).forEach((button) => button.addEventListener('click', () => queueAiRequest(button.dataset.ai, scene, { instruction: aiDefaultInstruction(button.dataset.ai, scene) })));
+  $$('[data-ai-authorize]', body).forEach((button) => button.addEventListener('click', () => authorizeAiRequest(button.dataset.aiAuthorize)));
+  $$('[data-ai-cancel]', body).forEach((button) => button.addEventListener('click', () => cancelAiRequest(button.dataset.aiCancel)));
 };
 
 const optionList = (values, selected, labels = {}) => values.map((value) => `<option value="${esc(value)}" ${String(value) === String(selected) ? 'selected' : ''}>${esc(labels[value] ?? value)}</option>`).join('');
@@ -874,10 +879,37 @@ const queueAiRequest = async (type, scene, extra = {}) => {
     const result = await api(`/api/projects/${state.project.slug}/ai-requests`, { method: 'POST', body: JSON.stringify({ type, sceneId: scene?.id, engine: state.project.meta?.engine, estimatedCredits, ...extra, instruction, references }) });
     state.project.aiRequests = [result.request, ...(state.project.aiRequests ?? [])];
     state.rightTab = 'ai'; renderRightDock();
-    navigator.clipboard?.writeText(result.runPrompt).catch(() => {});
-    toast(`${aiTypeLabel(type)}をキューに追加しました。実行指示をコピーしました`, 'success');
+    schedulePoll();
+    toast(result.worker?.ok ? `${aiTypeLabel(type)}の自動実行を開始しました` : `${aiTypeLabel(type)}を耐久キューに追加しました`, 'success');
   } catch (error) { toast(error.message, 'error'); }
 };
+
+const authorizeAiRequest = async (requestId) => {
+  if (!window.confirm('実測見積りがプロジェクト上限を超えています。追加クレジット消費を承認してAI編集を続けますか？')) return;
+  try {
+    const result = await api(`/api/projects/${state.project.slug}/ai-requests/${requestId}/authorize`, { method: 'POST', body: JSON.stringify({ confirm: true }) });
+    state.project.aiRequests = (state.project.aiRequests ?? []).map((request) => request.id === requestId ? result.request : request);
+    renderRightDock(); schedulePoll(); toast('クレジット超過を承認し、AI編集を再開しました', 'success');
+  } catch (error) { toast(error.message, 'error'); }
+};
+
+const cancelAiRequest = async (requestId) => {
+  if (!window.confirm('このAI編集依頼をキャンセルしますか？完了済みの生成クレジットは戻りません。')) return;
+  try {
+    const result = await api(`/api/projects/${state.project.slug}/ai-requests/${requestId}/cancel`, { method: 'POST', body: '{}' });
+    state.project.aiRequests = (state.project.aiRequests ?? []).map((request) => request.id === requestId ? result.request : request);
+    renderRightDock(); toast('AI編集依頼をキャンセルしました');
+  } catch (error) { toast(error.message, 'error'); }
+};
+
+const aiRequestResultLink = (request) => {
+  const workspacePrefix = `projects/${state.project.slug}/`;
+  const candidate = request.result?.projectPath || request.result?.localPath || request.result?.reportPath;
+  const relative = candidate?.startsWith(workspacePrefix) ? candidate.slice(workspacePrefix.length) : candidate;
+  return relative ? `<a class="request-result" href="${fileUrl(state.project.slug, relative)}" target="_blank">成果物を開く ↗</a>` : '';
+};
+
+const renderAiRequest = (request) => `<div class="request-row request-${request.status}"><span class="request-state ${request.status}"></span><div><strong>${aiTypeLabel(request.type)}${request.sceneId ? ` · ${esc(request.sceneId)}` : ''}</strong><small>${esc(AI_REQUEST_LABELS[request.status] ?? request.status)} · ${esc(request.instruction || '')}</small>${request.error ? `<small class="request-error">${esc(request.error)}</small>` : ''}${aiRequestResultLink(request)}${request.logPath ? `<a class="request-result" href="${fileUrl(state.project.slug, request.logPath)}" target="_blank">実行ログ ↗</a>` : ''}${request.status === 'needs-approval' ? `<button class="btn sm primary" data-ai-authorize="${esc(request.id)}">${Number(request.quote?.credits ?? 0).toFixed(1)}crを承認して再開</button>` : ''}${AI_REQUEST_ACTIVE.has(request.status) ? `<button class="btn sm" data-ai-cancel="${esc(request.id)}">キャンセル</button>` : ''}</div><span>${request.actualCredits != null ? `${Number(request.actualCredits).toFixed(1)}cr` : request.quote?.credits != null ? `${Number(request.quote.credits).toFixed(1)}cr` : request.estimatedCredits == null ? '—' : `~${request.estimatedCredits}cr`}</span></div>`;
 
 const renderReviewContent = (p, compact = false) => {
   const characters = Object.entries(p.approvals?.characters ?? {});
@@ -1032,7 +1064,7 @@ const addMarker = () => commit('マーカーを追加', (timeline) => timeline.m
 
 const buildRenderSegments = () => scenes().map((scene) => ({
   asset: scene.source.asset, start: scene.source.in, end: scene.source.out, speed: outputSpeed(scene), crop: scene.crop, transform: scene.transform,
-  audio: scene.audio, mute: scene.audio.muted || scene.audio.detached, transition: scene.transition,
+  audio: scene.audio, mute: scene.audio.muted || (scene.audio.detached && !scene.audio.asset && Object.keys(scene.audio.stems ?? {}).length === 0), transition: scene.transition,
 }));
 
 const exportTimeline = async () => {
@@ -1111,11 +1143,16 @@ const openNewProject = () => {
 
 const schedulePoll = () => {
   clearTimeout(state.pollTimer);
-  if (state.project?.running || state.project?.rendering || EXECUTION_ACTIVE.has(latestExecution()?.status) || (state.project?.aiRequests ?? []).some((request) => request.status === 'running')) state.pollTimer = setTimeout(async () => {
+  if (state.project?.running || state.project?.rendering || EXECUTION_ACTIVE.has(latestExecution()?.status) || (state.project?.aiRequests ?? []).some((request) => AI_REQUEST_ACTIVE.has(request.status) && request.status !== 'needs-approval')) state.pollTimer = setTimeout(async () => {
     const wasRunning = state.project?.running;
     const target = state.project?.runningTarget;
     await loadProject(state.project.slug, { preserve: true });
-    if (wasRunning && !state.project.running && target && target !== 'video') {
+    if (wasRunning && !state.project.running && target === 'ai-edit') {
+      const latest = state.project.aiRequests?.[0];
+      if (latest?.status === 'completed') toast(`${aiTypeLabel(latest.type)}が完了し、タイムラインへ反映されました`, 'success');
+      else if (latest?.status === 'needs-approval') toast('実測クレジットが上限を超えています。AI Directorで承認してください', 'error');
+      else if (latest?.status === 'failed') toast(`${aiTypeLabel(latest.type)}に失敗しました: ${latest.error || 'ログを確認してください'}`, 'error');
+    } else if (wasRunning && !state.project.running && target && target !== 'video') {
       const status = workflowStageStatus(state.project, target);
       toast(status === 'pending' ? `${WORKFLOW_LABELS[target]}が完成しました。内容を確認してください` : `${WORKFLOW_LABELS[target]}の作成に失敗しました`, status === 'pending' ? 'success' : 'error');
     }
@@ -1129,7 +1166,7 @@ const loadProjects = async () => {
   } catch {
     throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
   }
-  if (health.apiVersion !== 8) throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
+  if (health.apiVersion !== 9) throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
   const [projects, engines, balance] = await Promise.all([api('/api/projects'), api('/api/engines'), api('/api/balance')]);
   state.projects = projects.projects; state.engines = engines.engines; state.cinemaCapabilities = engines.cinema ?? {}; state.balance = balance;
   const select = $('#project-select'); select.innerHTML = `<option value="">プロジェクトを選択</option>${state.projects.map((project) => `<option value="${project.slug}">${esc(project.meta?.title || project.slug)}</option>`).join('')}`;

@@ -134,13 +134,14 @@ FinalCut 風のノンリニア編集レイアウトです。
 | **参照演出** | 背景参照、使用アイテム、キャラクターがどう使うかをAI再生成プロンプトへ自動添付 |
 | **オーディオ** | 波形、音量、パン、Fade In/Out、ミュート、独立トラック化、AIステム分離依頼 |
 | **トランジション** | Cut / Dissolve / Fade / Wipe と長さ指定 |
-| **AI編集** | シーン延長・再生成・連続性検査・ステム分離・リフレーム・セリフ再生成をジョブ管理 |
+| **AI編集** | シーン延長・再生成・連続性検査・ステム分離・リフレーム・セリフ再生成を耐久workerで自動実行 |
 | **Cinema Control** | 最大60秒/4K、Montage Pacing、カメラ/レンズ、Continuity Locks、共有Cast/Location、ショット別モデル |
 | **生成実行コンソール** | 承認状態、全ショットの実測見積り、生成/統合進捗、使用プロンプト、過去実行、超過承認・キャンセルを表示 |
 | **書き出し** | 複数の既存動画を混在でき、解像度・音声有無を正規化して `out/<slug>_edit.mp4` を生成 |
 
-AI編集依頼は `_ui/ai-requests.json` に記録され、MCPを持つHIGSGENエージェントが
-クレジットガードと承認ゲートを確認して実行します。
+AI編集依頼は `_ui/ai-requests.json` とProduction Graphのジョブに記録され、Claude workerが
+自動起動します。生成系編集は実測`get_cost`と承認ゲートを必須とし、上限超過時は画面で明示承認するまで
+停止します。成果物の実在・job_id・台帳をサーバーが検証してから対象シーンへ反映します。
 
 ---
 
@@ -189,7 +190,7 @@ cd HigsGenSutudio
 node ui/server.mjs        # → http://localhost:4649
 ```
 
-### Enterprise P0–P2 コントロールプレーン
+### Enterprise P0–P3 コントロールプレーン
 
 現行の `projects/<slug>` 形式を保ったまま、起動時に次の Production Graph へ冪等同期します。
 
@@ -211,6 +212,10 @@ P2では、全承認後に生成実行コンソールから耐久実行を作成
 全タスクの`get_cost`を実測し、上限内ならショットを順次生成します。上限超過時は画面で明示承認するまで
 停止します。全ショットがjob_id・台帳証跡・ローカル動画付きで完了すると、内蔵FFmpeg workerが
 Phase 6を自動実行し、音声有無と解像度を正規化して`out/<slug>_cinema.mp4`へ統合します。
+
+P3では、AI延長・再生成・連続性検査・ステム分離・AIリフレーム・セリフ再生成を
+`queued → running → needs-approval / completed`の耐久ジョブとして自動実行します。Studio再起動時は
+未完了依頼を再キューし、検証済み成果物だけをタイムラインへ自動反映します。
 
 主なAPIは `/api/platform/status`、`/api/platform/organizations`、
 `/api/platform/productions/:id/graph`、`/api/platform/jobs`、
