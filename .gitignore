@@ -4,6 +4,8 @@ projects/*
 
 # クレジット残高キャッシュ（アカウント情報）
 state/balance.json
+state/platform.json
+state/platform.json.tmp
 
 # macOS
 .DS_Store

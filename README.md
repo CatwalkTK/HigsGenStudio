@@ -41,7 +41,7 @@ FinalCut 風のビデオ編集 UI と、AI の作業内容を可視化するパ�
 AI アニメ制作サービス **OiiOii** のマルチエージェント制作フローを参考にしています。
 OiiOii はアニメ特化ですが、HIGSGEN は実写・3D にも対応します。
 
-| OiiOii のエージェント | HIGSGEN での担当 |
+| 製作エージェント | HIGSGEN での担当 |
 |---------------------|-----------------|
 | 🎨 アートディレクター | Claude（Phase 0 企画 / スタイル決定） |
 | 📝 脚本家 | Claude（Phase 1 ストーリー） |
@@ -56,8 +56,9 @@ OiiOii はアニメ特化ですが、HIGSGEN は実写・3D にも対応しま�
 
 ## 動画エンジン
 
-動画は **1 回の生成で完成尺を 1 本**作ります（シングルジェネレーション方式）。
-エンジンで尺が決まり、カットごとの尺配分は AI に一任します。
+動画は、短尺を1回で作る **Single Generation** と、最大60秒をショット別に制作する
+**Cinema Production** を切り替えられます。後者は最大4Kの納品キャンバス、Montage Pacing、
+Camera Grammar、共有Cast/Location、ショット別Model Adapterに対応します。
 
 | エンジン | Higgsfield model | 尺 | 解像度 | 音声 | 目安コスト |
 |---------|------------------|-----|--------|------|-----------|
@@ -69,6 +70,9 @@ OiiOii はアニメ特化ですが、HIGSGEN は実写・3D にも対応しま�
 **おまかせモード**は、セリフの有無でエンジンを自動選択します（セリフあり＝ネイティブ音声を
 持つ Seedance 2.0、セリフなし＝2K 高精細で最安の MiniMax H3）。ストーリー執筆でセリフの
 有無が変わった場合は、Claude が同じルールで再判定します。
+
+Cinema Productionでは各ショットの尺がモデル上限を超える場合に複数セグメントへ分割します。
+画面の概算は制作計画用であり、実生成前には全セグメントを `get_cost: true` で再見積りします。
 
 ---
 
@@ -103,6 +107,10 @@ FinalCut 風のノンリニア編集レイアウトです。
 同じステップを再作成し、4段階すべての承認後にだけ動画生成を開始できます。右上の「編集画面に戻る」で
 いつでも通常の編集ワークスペースへ戻れます。
 
+新規作成時に登場キャラクターを最大8人まで追加し、名前・役割・人物像・外見・関係性を設定できます。
+指定した全員についてCodexが個別に設計し、キャラクターシートと承認カードを1人ずつ作成します。
+全員が承認されるまで絵コンテおよび動画生成には進みません。
+
 絵コンテは新規作成時に **文字のみ / 画像のみ / 文字＋画像** を選べます。画像形式では Codex が
 各カットの背景・人物配置・ポーズ・カメラ構図を描いた全シーン1枚の絵コンテシートを作成し、
 監督画面で拡大確認できます。選択した画像が揃うまで絵コンテ承認と動画生成には進めません。
@@ -110,7 +118,7 @@ FinalCut 風のノンリニア編集レイアウトです。
 ### 編集モード
 - **左**: メディア / シーン / キャラクター / プロンプト付き生成履歴
 - **中央**: 動画・画像・ドキュメントビューア、セーフゾーン、グリッド、タイムコード
-- **右**: `Inspector / AI Director / Review`
+- **右**: `Inspector / AI Director / Review / Cinema`
 - **下**: シーンネイティブな Magnetic Timeline（V1 / A1 / A2）
 - **最下部**: 「シーン3を2秒延長」のように指示できる AI コマンドバー
 
@@ -127,6 +135,8 @@ FinalCut 風のノンリニア編集レイアウトです。
 | **オーディオ** | 波形、音量、パン、Fade In/Out、ミュート、独立トラック化、AIステム分離依頼 |
 | **トランジション** | Cut / Dissolve / Fade / Wipe と長さ指定 |
 | **AI編集** | シーン延長・再生成・連続性検査・ステム分離・リフレーム・セリフ再生成をジョブ管理 |
+| **Cinema Control** | 最大60秒/4K、Montage Pacing、カメラ/レンズ、Continuity Locks、共有Cast/Location、ショット別モデル |
+| **生成実行コンソール** | 承認状態、全ショットの実測見積り、生成/統合進捗、使用プロンプト、過去実行、超過承認・キャンセルを表示 |
 | **書き出し** | 複数の既存動画を混在でき、解像度・音声有無を正規化して `out/<slug>_edit.mp4` を生成 |
 
 AI編集依頼は `_ui/ai-requests.json` に記録され、MCPを持つHIGSGENエージェントが
@@ -143,9 +153,9 @@ Phase 0  企画（Claude / UI）        → brief.md       エンジン(=尺)・
 Phase 1  ストーリー（Claude）        → story.md       ログライン・あらすじ・シーン構成
 Phase 2  キャラクター（Codex→HF）    → characters.md  設計書 + キャラシート画像 ⟹ 【承認ゲート】
 Phase 3  絵コンテ（Codex）           → storyboard.md + 1枚絵コンテ画像（選択式）⟹ 【承認ゲート】
-Phase 4  ショットプロンプト（Claude） → shotlist.md    マルチショットのマスタープロンプト 1 本
-Phase 5  生成（Higgsfield MCP）      → assets/clips/  1 回生成（キャラシートを参照入力）
-Phase 6  編集（タイムライン UI / ffmpeg）→ out/         音声合成・カット調整・QA
+Phase 4  ショットプロンプト（Claude） → shotlist.md + cinema-plan.json
+Phase 5  生成（Higgsfield MCP）      → assets/clips/  1回生成またはショット別生成
+Phase 6  編集（タイムライン UI / ffmpeg）→ out/         ショット統合・音声合成・カット調整・QA
 ```
 
 ### 安全装置
@@ -157,6 +167,7 @@ Phase 6  編集（タイムライン UI / ffmpeg）→ out/         音声合成
 | **生成台帳** | `ledger.md`（人間可読）と `ledger.json`（UI 用・プロンプト全文）に全ジョブを記録 |
 | **キャラ一貫性** | カノニカル記述ブロックを全プロンプトで一字一句再利用 + キャラシートを `image_references` で参照 |
 | **検証の徹底** | 生成物は URL/ファイルを実際に確認してから完了報告 |
+| **耐久実行** | 生成タスクを永続保存し、再起動時に中断タスクを再キュー。job_id・台帳・ローカル動画が揃わない完了報告を拒否 |
 
 ---
 
@@ -177,6 +188,37 @@ git clone https://github.com/CatwalkTK/HigsGenSutudio.git
 cd HigsGenSutudio
 node ui/server.mjs        # → http://localhost:4649
 ```
+
+### Enterprise P0–P2 コントロールプレーン
+
+現行の `projects/<slug>` 形式を保ったまま、起動時に次の Production Graph へ冪等同期します。
+
+```
+Organization → Workspace → Production → Sequence → Scene → Shot → Take
+                                      └→ Assets / Approvals / Durable Jobs
+```
+
+ローカル開発では `state/platform.json` を原子的に保存するため追加セットアップは不要です。
+PostgreSQL を利用する場合は `npm install` 後に `DATABASE_URL` を設定してください。サーバーが
+`db/migrations/001_platform_state.sql` 相当のテーブルを初期化し、同じデータ契約で動作します。
+
+```bash
+npm run platform:migrate  # 既存 projects/ を明示的に再同期
+npm test                  # Graph / RBAC / Job / Adapter / 移行テスト
+```
+
+P2では、全承認後に生成実行コンソールから耐久実行を作成します。Claude/Higgsfield workerが
+全タスクの`get_cost`を実測し、上限内ならショットを順次生成します。上限超過時は画面で明示承認するまで
+停止します。全ショットがjob_id・台帳証跡・ローカル動画付きで完了すると、内蔵FFmpeg workerが
+Phase 6を自動実行し、音声有無と解像度を正規化して`out/<slug>_cinema.mp4`へ統合します。
+
+主なAPIは `/api/platform/status`、`/api/platform/organizations`、
+`/api/platform/productions/:id/graph`、`/api/platform/jobs`、
+`/api/platform/model-adapters`、`/api/platform/productions/:id/cinema-plan`、
+`/api/platform/productions/:id/cinema-executions`、`/api/platform/execution-tasks/claim` です。
+ローカルでは `local-user` がOwnerとして自動作成され、
+外部の認証レイヤーは `x-higsgen-user-id` を渡せます。ロールは Owner / Admin / Producer /
+Director / Editor / Reviewer / Viewer の7段階です。
 
 ---
 

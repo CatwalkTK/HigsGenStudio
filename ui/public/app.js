@@ -8,7 +8,7 @@ const uid = (prefix = 'id') => `${prefix}-${Date.now().toString(36)}-${Math.rand
 const fileUrl = (slug, relative) => `/files/${encodeURIComponent(slug)}/${relative.split('/').map(encodeURIComponent).join('/')}`;
 
 const state = {
-  projects: [], project: null, timeline: null, engines: {}, balance: null,
+  projects: [], project: null, timeline: null, engines: {}, cinemaCapabilities: {}, balance: null,
   mode: localStorage.getItem('higsgen-mode') || 'editor', browserTab: 'media', rightTab: 'inspector',
   selectedSceneId: null, selectedAsset: null, activeTool: 'select', previewKind: 'video',
   directorPhase: 0,
@@ -313,6 +313,8 @@ const renderPreview = () => {
     const t = scene?.transform ?? { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
     body.innerHTML = `<div class="canvas ${body.dataset.overlay || ''}"><video id="preview-video" src="${previewVideo}" playsinline style="transform:translate(${t.x}%,${t.y}%) scale(${t.scale}) rotate(${t.rotation}deg);opacity:${t.opacity}"></video><div class="safe-overlay"></div><div class="grid-overlay"></div>${scene && (backgroundUrl || propNames.length) ? `<div class="scene-reference-dock">${backgroundUrl ? `<span><img src="${backgroundUrl}" alt="">背景</span>` : ''}${propNames.map((name) => `<span>◆ ${esc(name)}</span>`).join('')}</div>` : ''}</div>`;
     const video = $('#preview-video');
+    video.muted = Boolean(scene?.audio?.muted);
+    video.volume = clamp(scene?.audio?.volume ?? 1, 0, 1);
     video.addEventListener('loadedmetadata', () => { if (!item && scene) video.currentTime = sourceTimeFromTimeline(state.playhead); updateTransport(); });
     video.addEventListener('timeupdate', syncFromVideo);
     video.addEventListener('play', () => { $('#transport-play').textContent = '❚❚'; });
@@ -406,6 +408,78 @@ const workflowStageReady = (project, key) => {
 };
 
 const approvalReady = (project) => WORKFLOW_KEYS.every((key) => workflowStageStatus(project, key) === 'approved');
+const EXECUTION_ACTIVE = new Set(['quoting', 'needs-approval', 'queued', 'generating', 'rendering']);
+const EXECUTION_LABELS = {
+  quoting: '実測見積り中', 'needs-approval': '予算超過の承認待ち', queued: '生成待ち', generating: 'ショット生成中', rendering: 'Phase 6 統合中', succeeded: '完成', failed: '失敗', cancelled: 'キャンセル',
+};
+const latestExecution = (project = state.project) => project?.cinema?.executions?.[0] ?? null;
+const executionStageStatus = (project) => {
+  const status = latestExecution(project)?.status;
+  if (status === 'succeeded') return 'approved';
+  if (['quoting', 'queued', 'generating', 'rendering'].includes(status)) return 'running';
+  if (status === 'failed') return 'failed';
+  if (status === 'cancelled') return 'pending';
+  return approvalReady(project) ? 'pending' : 'blocked';
+};
+
+const executionProgress = (progress = {}) => progress.total > 0 ? Math.round((Number(progress.completed || 0) / progress.total) * 100) : 0;
+
+const renderExecutionDetails = (execution) => {
+  const output = execution.renderTask?.result?.localPath;
+  const projectPrefix = `projects/${state.project?.slug}/`;
+  const outputRelative = output?.startsWith(projectPrefix) ? output.slice(projectPrefix.length) : null;
+  return `<article class="execution-run ${execution.status}"><div class="execution-run-head"><div><span class="execution-status ${execution.status}">${esc(EXECUTION_LABELS[execution.status] ?? execution.status)}</span><strong>${new Date(execution.createdAt).toLocaleString('ja-JP')}</strong></div><span>${Number(execution.actualCredits || execution.quotedCredits || 0).toFixed(1)} / ${Number(execution.creditLimit || 0).toFixed(1)} cr</span></div>
+    <div class="execution-meter"><span>実測見積り ${execution.quoteProgress?.completed ?? 0}/${execution.quoteProgress?.total ?? 0}</span><i><b style="width:${executionProgress(execution.quoteProgress)}%"></b></i></div>
+    <div class="execution-meter"><span>動画生成 ${execution.generationProgress?.completed ?? 0}/${execution.generationProgress?.total ?? 0}</span><i><b style="width:${executionProgress(execution.generationProgress)}%"></b></i></div>
+    ${execution.status === 'needs-approval' ? `<div class="execution-overage"><strong>上限を ${Math.max(0, Number(execution.quotedCredits) - Number(execution.creditLimit)).toFixed(1)} cr 超過</strong><span>明示承認するまで動画生成は開始されません。</span><button class="btn primary" data-exec-authorize="${esc(execution.id)}">超過を承認して生成</button></div>` : ''}
+    ${outputRelative ? `<a class="execution-output" href="${fileUrl(state.project.slug, outputRelative)}" target="_blank">完成動画を開く ↗</a>` : ''}
+    <div class="execution-tasks">${(execution.tasks ?? []).map((task) => `<details><summary><span>${task.order + 1}. ${esc(task.type)}</span><b class="task-state ${task.status}">${esc(task.status)}</b><em>${task.quote?.credits == null ? '—' : `${Number(task.quote.credits).toFixed(1)}cr`}</em></summary><div><code>${esc(task.payload?.model ?? 'local-ffmpeg')} · ${Number(task.payload?.duration ?? 0).toFixed(1)}s</code>${task.payload?.prompt ? `<pre>${esc(task.payload.prompt)}</pre>` : ''}${task.error ? `<p>${esc(task.error)}</p>` : ''}</div></details>`).join('')}</div>
+    ${EXECUTION_ACTIVE.has(execution.status) ? `<button class="btn execution-cancel" data-exec-cancel="${esc(execution.id)}">実行をキャンセル</button>` : ''}</article>`;
+};
+
+const renderExecutionConsole = (project, compact = false) => {
+  const executions = project?.cinema?.executions ?? [];
+  const current = executions[0];
+  const ready = approvalReady(project);
+  if (!current) return `<section class="cinema-card execution-console ${compact ? 'compact' : ''}"><div class="cinema-card-head"><div><span class="eyebrow">DURABLE EXECUTION</span><h3>生成実行コンソール</h3></div><span class="execution-status idle">待機中</span></div><p class="execution-copy">全承認後、実測get_costを取得してから生成キューへ進みます。見積りだけではクレジットを消費しません。</p><button class="btn primary wide" data-exec-create ${ready ? '' : 'disabled'}>${ready ? '実測見積りを開始' : '4段階の承認が必要です'}</button></section>`;
+  const history = compact ? [] : executions.slice(1, 6);
+  return `<section class="cinema-card execution-console ${compact ? 'compact' : ''}"><div class="cinema-card-head"><div><span class="eyebrow">DURABLE EXECUTION</span><h3>生成実行コンソール</h3></div><span>${executions.length} runs</span></div>${renderExecutionDetails(current)}${!EXECUTION_ACTIVE.has(current.status) && current.status !== 'succeeded' ? `<button class="btn primary wide" data-exec-create ${ready ? '' : 'disabled'}>新しい実行を開始</button>` : ''}${history.length ? `<details class="execution-history"><summary>過去の実行 ${history.length}件</summary>${history.map(renderExecutionDetails).join('')}</details>` : ''}</section>`;
+};
+
+const createCinemaExecution = async () => {
+  if (!state.project || !approvalReady(state.project)) return toast('企画・ストーリー・キャラクター・絵コンテの全承認が必要です', 'error');
+  try {
+    const result = await api(`/api/projects/${state.project.slug}/cinema-executions`, { method: 'POST', body: JSON.stringify({ creditLimit: Number(state.project.meta?.creditLimit ?? 100) }) });
+    state.project.cinema.executions = [result.execution, ...(state.project.cinema.executions ?? [])];
+    state.project.running = result.worker?.ok === true; state.project.runningTarget = 'video';
+    renderStudio(); schedulePoll();
+    toast('耐久実行を作成しました。AIが実測見積りを取得します', 'success');
+  } catch (error) { toast(error.message, 'error'); }
+};
+
+const authorizeCinemaExecution = async (executionId) => {
+  if (!window.confirm('実測見積りが設定上限を超えています。追加クレジット消費を承認して生成を続けますか？')) return;
+  try {
+    const result = await api(`/api/projects/${state.project.slug}/cinema-executions/${executionId}/authorize`, { method: 'POST', body: JSON.stringify({ confirm: true }) });
+    state.project.cinema.executions = (state.project.cinema.executions ?? []).map((item) => item.id === executionId ? result.execution : item);
+    renderStudio(); schedulePoll(); toast('超過を明示承認しました。生成キューを再開します', 'success');
+  } catch (error) { toast(error.message, 'error'); }
+};
+
+const cancelCinemaExecution = async (executionId) => {
+  if (!window.confirm('この生成実行をキャンセルしますか？完了済みの生成クレジットは戻りません。')) return;
+  try {
+    const result = await api(`/api/projects/${state.project.slug}/cinema-executions/${executionId}/cancel`, { method: 'POST', body: '{}' });
+    state.project.cinema.executions = (state.project.cinema.executions ?? []).map((item) => item.id === executionId ? result.execution : item);
+    renderStudio(); toast('生成実行をキャンセルしました');
+  } catch (error) { toast(error.message, 'error'); }
+};
+
+const wireExecutionActions = (root) => {
+  $$('[data-exec-create]', root).forEach((button) => button.addEventListener('click', createCinemaExecution));
+  $$('[data-exec-authorize]', root).forEach((button) => button.addEventListener('click', () => authorizeCinemaExecution(button.dataset.execAuthorize)));
+  $$('[data-exec-cancel]', root).forEach((button) => button.addEventListener('click', () => cancelCinemaExecution(button.dataset.execCancel)));
+};
 
 const renderWorkflowArtifact = (project, key) => {
   if (key === 'characters') {
@@ -453,8 +527,7 @@ const renderDirectorStep = (project, index) => {
   }
   if (index === 4) {
     const ready = approvalReady(project);
-    const engine = state.engines[project.meta?.engine];
-    return `<section class="director-main generation-ready"><span class="eyebrow">VIDEO GENERATION</span><h2>${ready ? 'すべての確認が完了しました' : '生成前の確認が残っています'}</h2><div class="approval-checklist">${WORKFLOW_KEYS.map((key) => `<div class="${workflowStageStatus(project, key) === 'approved' ? 'done' : ''}"><span>${workflowStageStatus(project, key) === 'approved' ? '✓' : '•'}</span><strong>${WORKFLOW_LABELS[key]}</strong><small>${workflowStageStatus(project, key)}</small></div>`).join('')}</div>${ready ? `<div class="generation-cost"><span>${esc(engine?.label || project.meta?.engine)}</span><strong>約 ${engine?.estCost ?? '—'} cr</strong></div><button id="start-video-generation" class="btn primary" ${project.running ? 'disabled' : ''}>${project.runningTarget === 'video' ? '動画生成を実行中…' : '動画生成を開始'}</button>` : '<p class="muted">企画から絵コンテまで、すべて承認すると生成を開始できます。</p>'}</section><aside class="director-decision"><h2>安全ゲート</h2><p>開始後も実測クレジットが上限を超える場合は停止して確認します。</p>${renderAiSummary(project)}</aside>`;
+    return `<section class="director-main generation-ready"><span class="eyebrow">VIDEO GENERATION</span><h2>${ready ? 'すべての確認が完了しました' : '生成前の確認が残っています'}</h2><div class="approval-checklist">${WORKFLOW_KEYS.map((key) => `<div class="${workflowStageStatus(project, key) === 'approved' ? 'done' : ''}"><span>${workflowStageStatus(project, key) === 'approved' ? '✓' : '•'}</span><strong>${WORKFLOW_LABELS[key]}</strong><small>${workflowStageStatus(project, key)}</small></div>`).join('')}</div>${renderExecutionConsole(project, true)}</section><aside class="director-decision"><h2>安全ゲート</h2><p>承認 → 全タスクの実測見積り → 上限判定 → 生成 → Phase 6統合の順で進みます。</p>${renderAiSummary(project)}</aside>`;
   }
   return `<section class="director-main generation-ready"><span class="eyebrow">EDIT & DELIVERY</span><h2>編集画面で仕上げる</h2><p>生成済み素材をタイムラインで調整し、完成動画を書き出します。</p><button class="btn primary" id="open-editor">編集画面を開く</button></section><aside class="director-decision"><h2>現在の状態</h2>${renderAiSummary(project)}</aside>`;
 };
@@ -468,8 +541,8 @@ const renderDirector = () => {
     ['02', 'ストーリー', workflowStageStatus(p, 'story'), '脚本と感情の流れ'],
     ['03', 'キャラクター', workflowStageStatus(p, 'characters'), '外見・一貫性'],
     ['04', '絵コンテ', workflowStageStatus(p, 'storyboard'), '構図・カット・尺'],
-    ['05', '動画生成', p.assets.clips.length ? 'approved' : p.runningTarget === 'video' ? 'running' : approvalReady(p) ? 'pending' : 'blocked', '全承認後に開始'],
-    ['06', '編集・納品', p.assets.out.length ? 'approved' : p.assets.clips.length ? 'pending' : 'blocked', 'タイムラインで仕上げ'],
+    ['05', '動画生成', executionStageStatus(p), '承認・実測見積り後に開始'],
+    ['06', '編集・納品', latestExecution(p)?.status === 'succeeded' || p.assets.out.length ? 'approved' : latestExecution(p)?.status === 'rendering' ? 'running' : 'blocked', '自動統合後にタイムラインで仕上げ'],
   ];
   const active = clamp(state.directorPhase, 0, 5); state.directorPhase = active;
   stage.innerHTML = `<div class="director-hero"><div><span class="eyebrow">DIRECTOR WORKSPACE</span><h1>${esc(p.meta?.title || p.slug)}</h1><p>${esc(p.meta?.request || '')}</p></div><div class="director-hero-actions"><span>承認のたびに次工程をAIが自動作成します</span><button class="btn" id="director-back">← 編集画面に戻る</button></div></div>
@@ -477,7 +550,7 @@ const renderDirector = () => {
   <div class="director-workflow">${renderDirectorStep(p, active)}</div>`;
   $('#director-back').addEventListener('click', () => setMode('editor'));
   $('#open-editor')?.addEventListener('click', () => setMode('editor'));
-  $('#start-video-generation')?.addEventListener('click', () => startWorkflowStep('video'));
+  wireExecutionActions(stage);
   $$('.phase-card', stage).forEach((card) => card.addEventListener('click', () => { state.directorPhase = Number(card.dataset.phase); renderDirector(); }));
   $$('[data-open-storyboard-image]', stage).forEach((button) => button.addEventListener('click', () => openStoryboardImage(p)));
   $$('[data-stage-action]', stage).forEach((button) => button.addEventListener('click', () => reviewWorkflowStage(button.dataset.stage, button.dataset.stageAction)));
@@ -546,6 +619,7 @@ const renderInspector = () => {
   $('#apply-timing').addEventListener('click', applyTimingFromInspector);
   $('#apply-inspector').addEventListener('click', applyInspector);
   $('#request-regenerate').addEventListener('click', () => queueAiRequest('regenerate', scene, { instruction: scene.prompt || `シーン${scene.number}を同じ構成で再生成` }));
+  $('#i-muted').addEventListener('change', (event) => setSceneMuted(scene.id, event.currentTarget.checked));
   $$('input[type="range"]', body).forEach((input) => input.addEventListener('input', () => { input.nextElementSibling.textContent = `${input.value}${input.dataset.unit || ''}`; previewInspectorTransform(); }));
 };
 
@@ -595,6 +669,17 @@ const previewInspectorTransform = () => {
   video.style.opacity = Number($('#i-opacity')?.value || 100) / 100;
 };
 
+const setSceneMuted = (sceneId, muted) => {
+  const scene = scenes().find((item) => item.id === sceneId);
+  if (!scene || scene.audio.muted === muted) return;
+  commit(`シーン${scene.number}のミュート${muted ? 'を有効化' : 'を解除'}`, (timeline) => {
+    timeline.scenes.find((item) => item.id === sceneId).audio.muted = muted;
+  }, { render: false });
+  const video = $('#preview-video');
+  if (video) video.muted = muted;
+  renderTimeline();
+};
+
 const applyInspector = () => {
   const scene = selectedScene(); if (!scene) return;
   commit(`シーン${scene.number}のInspector設定`, (timeline) => {
@@ -637,6 +722,120 @@ const renderAiPanel = () => {
   $('#ai-extend-one')?.addEventListener('click', () => queueAiRequest('extend', scene, { targetDuration: round3(scene.duration + 1), instruction: '動きと連続性を保ちながら1秒延長' }));
   $('#ai-regenerate')?.addEventListener('click', () => queueAiRequest('regenerate', scene, { targetDuration: scene.duration, instruction: scene.prompt || '現在の絵コンテとキャラクターを維持して再生成' }));
   $$('[data-ai]', body).forEach((button) => button.addEventListener('click', () => queueAiRequest(button.dataset.ai, scene, { instruction: aiDefaultInstruction(button.dataset.ai, scene) })));
+};
+
+const optionList = (values, selected, labels = {}) => values.map((value) => `<option value="${esc(value)}" ${String(value) === String(selected) ? 'selected' : ''}>${esc(labels[value] ?? value)}</option>`).join('');
+
+const cinemaSceneConfig = (scene, config) => ({
+  modelAdapter: scene?.cinema?.modelAdapter ?? config.defaultModelAdapter ?? 'auto',
+  camera: {
+    body: scene?.cinema?.camera?.body ?? config.defaultCamera?.body ?? 'cinema-digital',
+    shotSize: scene?.cinema?.camera?.shotSize ?? config.defaultCamera?.shotSize ?? 'MS',
+    focalLength: scene?.cinema?.camera?.focalLength ?? config.defaultCamera?.focalLength ?? 35,
+    aperture: scene?.cinema?.camera?.aperture ?? config.defaultCamera?.aperture ?? 2.8,
+    movement: scene?.cinema?.camera?.movement ?? config.defaultCamera?.movement ?? 'locked',
+    motionIntensity: scene?.cinema?.camera?.motionIntensity ?? config.defaultCamera?.motionIntensity ?? 25,
+    screenDirection: scene?.cinema?.camera?.screenDirection ?? config.defaultCamera?.screenDirection ?? 'neutral',
+  },
+  castIds: scene?.cinema?.castIds ?? [],
+  locationId: scene?.cinema?.locationId ?? null,
+  continuityNote: scene?.cinema?.continuityNote ?? '',
+});
+
+const renderCinemaPanel = () => {
+  const body = $('#right-body'); const p = state.project; const scene = selectedScene();
+  const cinema = p.cinema ?? {}; const config = cinema.config ?? {}; const plan = cinema.plan ?? {};
+  const capabilities = state.cinemaCapabilities ?? {}; const sceneConfig = cinemaSceneConfig(scene, config);
+  const cast = cinema.library?.cast ?? []; const locations = cinema.library?.locations ?? [];
+  const resolutionLabels = Object.fromEntries(Object.entries(capabilities.resolutions ?? {}).map(([id, value]) => [id, `${value.label} · ${value.width}×${value.height}`]));
+  const pacingLabels = Object.fromEntries(Object.entries(capabilities.pacing ?? {}).map(([id, value]) => [id, `${value.label} — ${value.description}`]));
+  const modelLabels = Object.fromEntries(Object.entries(state.engines).map(([id, value]) => [id, value.model])); modelLabels.auto = 'おまかせ';
+  const selectedPlan = plan.shots?.find((shot) => shot.legacySceneId === scene?.id);
+  const executionLabel = plan.mode === 'single-generation'
+    ? `1 master generation · ${plan.shotCount ?? 0} storyboard shots`
+    : `${plan.generationCount ?? plan.shotCount ?? 0} generations · ${plan.shotCount ?? 0} shots`;
+  body.innerHTML = `<div class="cinema-head"><div><span class="eyebrow">CINEMA PRODUCTION MODE</span><strong>HIGSGEN Cinema Control</strong></div><span class="cinema-resolution">${esc(config.resolution ?? '4k')}</span></div>
+    <section class="cinema-card"><h3>Production Format</h3><div class="cinema-grid two">
+      <label>制作モード<select id="c-mode">${optionList(['cinema-production', 'single-generation'], config.mode, { 'cinema-production': 'Cinema Production', 'single-generation': 'Single Generation' })}</select></label>
+      <label>出力解像度<select id="c-resolution">${optionList(Object.keys(capabilities.resolutions ?? { '1080p': {}, '4k': {} }), config.resolution, resolutionLabels)}</select></label>
+      <label>目標尺<input id="c-duration" type="number" min="15" max="60" step="1" value="${config.targetDuration ?? 30}"><span>秒</span></label>
+      <label>Montage Pacing<select id="c-pacing">${optionList(Object.keys(capabilities.pacing ?? {}), config.pacing, pacingLabels)}</select></label>
+      <label>Default Model<select id="c-model">${optionList(capabilities.modelAdapters ?? Object.keys(state.engines), config.defaultModelAdapter, modelLabels)}</select></label>
+      <label>Camera Body<select id="c-camera-body">${optionList(Object.keys(capabilities.cameraBodies ?? {}), config.defaultCamera?.body, capabilities.cameraBodies ?? {})}</select></label>
+      <label>Default Lens<select id="c-focal">${optionList(capabilities.focalLengths ?? [35], config.defaultCamera?.focalLength, Object.fromEntries((capabilities.focalLengths ?? [35]).map((value) => [value, `${value}mm`])))}</select></label>
+      <label>Default Move<select id="c-movement">${optionList(capabilities.movements ?? ['locked'], config.defaultCamera?.movement)}</select></label>
+    </div><div class="continuity-locks"><strong>Continuity Locks</strong>${[['identityLock', '顔'], ['wardrobeLock', '衣装'], ['locationLock', 'ロケーション'], ['lightingLock', '照明'], ['axis180Lock', '180°軸']].map(([key, label]) => `<label><input id="c-${key}" type="checkbox" ${config.continuity?.[key] !== false ? 'checked' : ''}>${label}</label>`).join('')}</div></section>
+    ${scene ? `<section class="cinema-card shot-control"><div class="cinema-card-head"><div><span class="eyebrow">SHOT CONTROL</span><h3>Scene ${scene.number}</h3></div><span>${scene.duration.toFixed(1)}s</span></div><div class="cinema-grid two">
+      <label>Model Adapter<select id="cs-model">${optionList(capabilities.modelAdapters ?? Object.keys(state.engines), sceneConfig.modelAdapter, modelLabels)}</select></label>
+      <label>Shot Size<select id="cs-shot-size">${optionList(capabilities.shotSizes ?? ['MS'], sceneConfig.camera.shotSize)}</select></label>
+      <label>Lens<select id="cs-focal">${optionList(capabilities.focalLengths ?? [35], sceneConfig.camera.focalLength, Object.fromEntries((capabilities.focalLengths ?? [35]).map((value) => [value, `${value}mm`])))}</select></label>
+      <label>Aperture<input id="cs-aperture" type="number" min="1.2" max="16" step="0.1" value="${sceneConfig.camera.aperture}"></label>
+      <label>Camera Move<select id="cs-movement">${optionList(capabilities.movements ?? ['locked'], sceneConfig.camera.movement)}</select></label>
+      <label>Screen Direction<select id="cs-direction">${optionList(capabilities.screenDirections ?? ['neutral'], sceneConfig.camera.screenDirection)}</select></label>
+      <label>Motion<input id="cs-motion" type="range" min="0" max="100" value="${sceneConfig.camera.motionIntensity}"><output>${sceneConfig.camera.motionIntensity}</output></label>
+      <label>Location<select id="cs-location"><option value="">未指定</option>${locations.map((item) => `<option value="${esc(item.id)}" ${item.id === sceneConfig.locationId ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select></label>
+    </div><div class="cinema-cast"><strong>AI Cast</strong>${cast.map((item) => `<label><input type="checkbox" name="cinema-cast" value="${esc(item.id)}" ${sceneConfig.castIds.includes(item.id) ? 'checked' : ''}><span>${esc(item.name)}</span></label>`).join('') || '<small>共有Castはまだありません</small>'}</div><label class="cinema-note">Continuity Note<textarea id="cs-note" rows="3" placeholder="前ショットから維持する視線・姿勢・小道具">${esc(sceneConfig.continuityNote)}</textarea></label>
+      ${selectedPlan ? `<div class="camera-directive"><span>${esc(selectedPlan.resolvedAdapterId)} · ${esc(selectedPlan.model)}</span><p>${esc(selectedPlan.cameraDirective)}</p>${selectedPlan.warnings.map((warning) => `<small>⚠ ${esc(warning)}</small>`).join('')}</div>` : ''}</section>` : ''}
+    <button id="save-cinema" class="btn primary wide">Cinema設定を保存</button>
+    <section class="cinema-card cinema-plan"><div class="cinema-card-head"><div><span class="eyebrow">GENERATION PLAN · ${esc(plan.mode ?? config.mode ?? '')}</span><h3>${esc(executionLabel)} · ${Number(plan.actualDuration ?? 0).toFixed(1)} / ${Number(plan.targetDuration ?? config.targetDuration ?? 0).toFixed(1)}s</h3></div><strong>~${Number(plan.totalEstimatedCredits ?? 0).toFixed(1)} cr</strong></div><div class="pacing-meter"><i style="width:${Math.min(100, ((plan.actualDuration ?? 0) / Math.max(1, plan.targetDuration ?? 1)) * 100)}%"></i></div>${(plan.warnings ?? []).slice(0, 4).map((warning) => `<p class="cinema-warning">⚠ ${esc(warning)}</p>`).join('') || '<p class="cinema-ok">Camera Grammar / Pacingチェック済み</p>'}</section>
+    ${renderExecutionConsole(p)}
+    <section class="cinema-card"><h3>Shared Elements</h3><div class="shared-elements"><div><span>AI Cast</span>${cast.map((item) => `<b>${esc(item.name)}</b>`).join('') || '<small>なし</small>'}</div><div><span>Cinematic Locations</span>${locations.map((item) => `<b>${esc(item.name)}</b>`).join('') || '<small>なし</small>'}</div></div><form id="cinema-library-form" class="cinema-library-form"><select name="kind"><option value="cast">Cast</option><option value="location">Location</option></select><input name="name" required placeholder="共有要素名"><textarea name="canonicalDescription" rows="2" placeholder="英語カノニカル記述"></textarea><button class="btn" type="submit">共有ライブラリへ追加</button></form></section>`;
+  $('#save-cinema').addEventListener('click', saveCinemaSettings);
+  $('#cinema-library-form').addEventListener('submit', createCinemaLibraryItem);
+  wireExecutionActions(body);
+  $('#cs-motion')?.addEventListener('input', (event) => { event.currentTarget.nextElementSibling.textContent = event.currentTarget.value; });
+};
+
+const saveCinemaSettings = async () => {
+  if (!state.project) return;
+  await saveTimeline();
+  const current = state.project.cinema?.config ?? {}; const scene = selectedScene();
+  const config = {
+    mode: $('#c-mode').value,
+    resolution: $('#c-resolution').value,
+    targetDuration: Number($('#c-duration').value),
+    pacing: $('#c-pacing').value,
+    defaultModelAdapter: $('#c-model').value,
+    defaultCamera: {
+      ...(current.defaultCamera ?? {}),
+      body: $('#c-camera-body').value,
+      focalLength: Number($('#c-focal').value),
+      movement: $('#c-movement').value,
+    },
+    continuity: Object.fromEntries(['identityLock', 'wardrobeLock', 'locationLock', 'lightingLock', 'axis180Lock'].map((key) => [key, $(`#c-${key}`).checked])),
+  };
+  const sceneConfig = scene ? {
+    modelAdapter: $('#cs-model').value,
+    camera: {
+      body: $('#c-camera-body').value,
+      shotSize: $('#cs-shot-size').value,
+      focalLength: Number($('#cs-focal').value),
+      aperture: Number($('#cs-aperture').value),
+      movement: $('#cs-movement').value,
+      motionIntensity: Number($('#cs-motion').value),
+      screenDirection: $('#cs-direction').value,
+    },
+    castIds: $$('input[name="cinema-cast"]:checked', $('#right-body')).map((input) => input.value),
+    locationId: $('#cs-location').value || null,
+    continuityNote: $('#cs-note').value.trim(),
+  } : null;
+  const sceneInputs = Object.fromEntries(scenes().map((item) => [item.id, item.id === scene?.id ? sceneConfig : item.cinema ?? cinemaSceneConfig(item, current)]));
+  try {
+    const result = await api(`/api/projects/${state.project.slug}/cinema`, { method: 'POST', body: JSON.stringify({ config, scenes: sceneInputs }) });
+    state.timeline = result.timeline; state.project.timeline = clone(result.timeline); state.project.cinema = result.cinema;
+    setDirty(false); renderStudio(); state.rightTab = 'cinema'; renderRightDock();
+    toast('Cinema設定とショット生成計画を保存しました', 'success');
+  } catch (error) { toast(`Cinema設定の保存に失敗: ${error.message}`, 'error'); }
+};
+
+const createCinemaLibraryItem = async (event) => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(event.currentTarget));
+  try {
+    const result = await api(`/api/projects/${state.project.slug}/cinema-library`, { method: 'POST', body: JSON.stringify(values) });
+    state.project.cinema.library = result.library; renderCinemaPanel();
+    toast(`${values.kind === 'cast' ? 'Cast' : 'Location'}を共有ライブラリへ追加しました`, 'success');
+  } catch (error) { toast(error.message, 'error'); }
 };
 
 const aiTypeLabel = (type) => ({ extend: 'AI延長', regenerate: '再生成', continuity: '連続性検査', 'stem-separate': 'ステム分離', 'dialogue-rewrite': 'セリフ再生成', reframe: 'AIリフレーム', 'object-remove': 'オブジェクト除去' }[type] || type);
@@ -713,6 +912,7 @@ const renderRightDock = () => {
   $$('#right-tabs .panel-tab').forEach((button) => button.classList.toggle('active', button.dataset.tab === state.rightTab));
   if (!state.project) { $('#right-body').innerHTML = '<div class="empty">プロジェクト未選択</div>'; return; }
   if (state.rightTab === 'inspector') renderInspector();
+  else if (state.rightTab === 'cinema') renderCinemaPanel();
   else if (state.rightTab === 'ai') renderAiPanel();
   else renderReview();
 };
@@ -723,24 +923,53 @@ const renderTimeline = () => {
   const pps = Number(state.timeline.settings.zoom || 48); const duration = timelineDuration(); const width = Math.max(900, duration * pps + 120); const starts = sceneStarts();
   const ticks = Array.from({ length: Math.ceil(duration) + 1 }, (_, second) => `<span class="ruler-tick ${second % 5 === 0 ? 'major' : ''}" style="left:${second * pps}px"><b>${second % 5 === 0 ? formatTime(second).slice(3, 8) : ''}</b></span>`).join('');
   const clipHtml = scenes().map((scene, index) => `<div class="timeline-clip v${index % 6} ${scene.id === state.selectedSceneId ? 'selected' : ''}" data-scene="${scene.id}" style="left:${starts[index] * pps}px;width:${Math.max(36, scene.duration * pps - 2)}px">
-      <span class="trim-handle left" data-edge="left"></span><div class="clip-head"><strong>${scene.number}. ${esc(scene.name)}</strong><span>${scene.duration.toFixed(1)}s</span></div><div class="clip-filmstrip">${Array.from({ length: Math.max(2, Math.ceil(scene.duration / 1.4)) }, () => '<i></i>').join('')}</div><div class="clip-badges"><span>${strategyLabel(scene)}</span><span title="${esc(scene.source?.asset || 'assets/clips/main.mp4')}">🎞 ${esc((scene.source?.asset || 'main.mp4').split('/').at(-1))}</span>${scene.references?.background ? '<span>背景</span>' : ''}${scene.references?.props?.length ? `<span>小道具${scene.references.props.length}</span>` : ''}${scene.transition.type !== 'cut' ? `<span>${esc(scene.transition.type)}</span>` : ''}${scene.audio.muted ? '<span>Muted</span>' : ''}</div><span class="trim-handle right" data-edge="right"></span>
+      <span class="trim-handle left" data-edge="left"></span><div class="clip-head"><strong>${scene.number}. ${esc(scene.name)}</strong><span>${scene.duration.toFixed(1)}s</span></div><div class="clip-filmstrip">${Array.from({ length: Math.max(2, Math.ceil(scene.duration / 1.4)) }, () => '<i></i>').join('')}</div><div class="clip-badges"><span>${strategyLabel(scene)}</span>${scene.cinema?.modelAdapter ? `<span class="model-badge">${esc(scene.cinema.modelAdapter)}</span>` : ''}<span title="${esc(scene.source?.asset || 'assets/clips/main.mp4')}">🎞 ${esc((scene.source?.asset || 'main.mp4').split('/').at(-1))}</span>${scene.references?.background ? '<span>背景</span>' : ''}${scene.references?.props?.length ? `<span>小道具${scene.references.props.length}</span>` : ''}${scene.transition.type !== 'cut' ? `<span>${esc(scene.transition.type)}</span>` : ''}${scene.audio.muted ? '<span>Muted</span>' : ''}</div><span class="trim-handle right" data-edge="right"></span>
     </div>`).join('');
   const audioHtml = scenes().map((scene, index) => `<div class="audio-clip ${scene.audio.muted ? 'muted' : ''}" data-scene="${scene.id}" style="left:${starts[index] * pps}px;width:${Math.max(36, scene.duration * pps - 2)}px"><div class="waveform">${waveBars(scene, Math.max(8, Math.floor(scene.duration * 5)))}</div><span>${esc(scene.dialogue || '環境音')}</span></div>`).join('');
   const markerHtml = (state.timeline.markers ?? []).map((marker) => `<button class="timeline-marker" data-marker="${marker.id}" style="left:${marker.time * pps}px" title="${esc(marker.label)}">◆</button>`).join('');
-  body.innerHTML = `<div class="timeline-scroll"><div class="timeline-canvas" style="width:${width}px"><div class="ruler" style="margin-left:96px;width:${width - 96}px">${ticks}</div><div class="track-row"><div class="track-header"><strong>V1</strong><span>Primary</span></div><div class="track-lane video-lane" style="width:${width - 96}px">${clipHtml}<div id="playhead" class="playhead"></div>${markerHtml}</div></div><div class="track-row"><div class="track-header"><strong>A1</strong><span>Dialogue</span></div><div class="track-lane audio-lane" style="width:${width - 96}px">${audioHtml}</div></div><div class="track-row empty-track"><div class="track-header"><strong>A2</strong><span>Music/SFX</span></div><div class="track-lane" style="width:${width - 96}px"></div></div></div></div>`;
+  body.innerHTML = `<div class="timeline-scroll"><div class="timeline-canvas" style="width:${width}px"><div class="ruler" style="margin-left:96px;width:${width - 96}px">${ticks}</div><div class="track-row"><div class="track-header"><strong>V1</strong><span>Primary</span></div><div class="track-lane video-lane" style="width:${width - 96}px">${clipHtml}<div id="playhead" class="playhead" role="slider" aria-label="再生ヘッド" aria-valuemin="0" aria-valuemax="${duration}" aria-valuenow="${state.playhead}" title="ドラッグして再生位置を移動"></div>${markerHtml}</div></div><div class="track-row"><div class="track-header"><strong>A1</strong><span>Dialogue</span></div><div class="track-lane audio-lane" style="width:${width - 96}px">${audioHtml}</div></div><div class="track-row empty-track"><div class="track-header"><strong>A2</strong><span>Music/SFX</span></div><div class="track-lane" style="width:${width - 96}px"></div></div></div></div>`;
   $('#timeline-duration').textContent = `${duration.toFixed(1)}秒 · ${scenes().length} scenes`;
   $('#timeline-zoom').value = pps; $('#toggle-snap').checked = state.timeline.settings.snapping; $('#toggle-total').checked = state.timeline.settings.totalLock;
   $$('.timeline-clip', body).forEach(wireClip);
   $$('.audio-clip', body).forEach((clip) => clip.addEventListener('click', () => selectScene(clip.dataset.scene, true)));
-  $('.video-lane', body).addEventListener('pointerdown', (event) => {
+  const videoLane = $('.video-lane', body);
+  videoLane.addEventListener('pointerdown', (event) => {
     if (event.target !== event.currentTarget) return;
     const rect = event.currentTarget.getBoundingClientRect(); seekTimeline((event.clientX - rect.left) / pps, false);
   });
+  $('#playhead', body).addEventListener('pointerdown', (event) => startPlayheadDrag(event, videoLane));
   updatePlayhead();
 };
 
 const waveBars = (scene, count) => Array.from({ length: count }, (_, i) => `<i style="height:${20 + ((i * 37 + scene.number * 13) % 75)}%"></i>`).join('');
-const updatePlayhead = () => { const node = $('#playhead'); if (node && state.timeline) node.style.left = `${state.playhead * Number(state.timeline.settings.zoom || 48)}px`; };
+const updatePlayhead = () => {
+  const node = $('#playhead');
+  if (!node || !state.timeline) return;
+  node.style.left = `${state.playhead * Number(state.timeline.settings.zoom || 48)}px`;
+  node.setAttribute('aria-valuenow', String(round3(state.playhead)));
+};
+
+const startPlayheadDrag = (event, lane) => {
+  if (event.button !== 0 || !state.timeline) return;
+  event.preventDefault(); event.stopPropagation();
+  $('#preview-video')?.pause();
+  document.body.classList.add('scrubbing');
+  const pps = Number(state.timeline.settings.zoom || 48);
+  const move = (pointerEvent) => {
+    const rect = lane.getBoundingClientRect();
+    seekTimeline((pointerEvent.clientX - rect.left) / pps, false);
+  };
+  const finish = () => {
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', finish);
+    document.removeEventListener('pointercancel', finish);
+    document.body.classList.remove('scrubbing');
+  };
+  move(event);
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', finish);
+  document.addEventListener('pointercancel', finish);
+};
 
 const wireClip = (clip) => {
   clip.addEventListener('click', (event) => {
@@ -820,12 +1049,51 @@ const renderStudio = () => {
   renderTopStatus(); renderBalance(); renderBrowser(); renderPreview(); renderRightDock(); renderTimeline(); renderDirector();
 };
 
+const appendCharacterDraft = (list, character = {}) => {
+  if (list.children.length >= 8) return toast('キャラクターは最大8人まで設定できます', 'error');
+  const row = document.createElement('div');
+  row.className = 'character-create-row';
+  row.innerHTML = `<label>名前<input data-character-name maxlength="80" placeholder="例：ミオ" value="${esc(character.name ?? '')}"></label><label>役割<input data-character-role maxlength="120" placeholder="例：主人公、相棒" value="${esc(character.role ?? '')}"></label><button type="button" class="character-remove" title="このキャラクターを削除" aria-label="キャラクターを削除">×</button><label class="character-description">人物像・外見・関係性<textarea data-character-description maxlength="1000" rows="2" placeholder="年齢、性格、服装、他キャラクターとの関係など">${esc(character.description ?? '')}</textarea></label>`;
+  row.querySelector('.character-remove').addEventListener('click', () => {
+    row.remove();
+    $('#add-character').disabled = false;
+  });
+  list.append(row);
+  $('#add-character').disabled = list.children.length >= 8;
+};
+
 const openNewProject = () => {
-  $('#modal-title').textContent = '新規プロジェクト'; $('#modal').hidden = false;
-  $('#modal-body').innerHTML = `<form id="new-form" class="project-form"><label>タイトル<input name="title" required placeholder="短編タイトル"></label><label class="wide">作りたい動画<textarea name="request" required rows="4" placeholder="登場人物、場所、出来事、雰囲気"></textarea></label><label>スタイル<select name="style"><option value="anime">アニメ</option><option value="live">実写</option><option value="3d">3Dスタイライズド</option></select></label><label>画面<select name="aspect"><option>16:9</option><option>9:16</option><option>1:1</option></select></label><fieldset class="wide"><legend>AI動画エンジン</legend>${Object.entries(state.engines).map(([id, engine]) => `<label class="engine-option"><input type="radio" name="engine" value="${id}" ${id === 'auto' ? 'checked' : ''}><span><strong>${id === 'auto' ? '✦ おまかせ' : engine.model}</strong><small>${esc(engine.label)}</small></span></label>`).join('')}</fieldset><fieldset class="wide storyboard-options"><legend>絵コンテの確認形式</legend><label class="engine-option"><input type="radio" name="storyboardMode" value="text"><span><strong>文字のみ</strong><small>カット、カメラ、芝居、尺を文章で確認</small></span></label><label class="engine-option"><input type="radio" name="storyboardMode" value="image"><span><strong>画像のみ</strong><small>Codexが全シーンを1枚の絵コンテに作画</small></span></label><label class="engine-option"><input type="radio" name="storyboardMode" value="both" checked><span><strong>文字＋画像</strong><small>画と演出指示を並べて確認（おすすめ）</small></span></label><p>画像モードでも、動画生成に必要な構造化カットデータは内部で保持します。</p></fieldset><div class="wide check-row"><label><input type="checkbox" name="dialogue" checked> セリフあり</label><label><input type="checkbox" name="narration"> ナレーション</label></div><label>言語<input name="language" value="日本語"></label><label>クレジット上限<input name="creditLimit" type="number" value="100"></label><button class="btn primary wide" type="submit">プロジェクトを作成</button></form>`;
+  $('#modal-title').textContent = '新規プロジェクト';
+  $('#modal').hidden = false;
+  $('#modal-body').innerHTML = `<form id="new-form" class="project-form">
+    <label>タイトル<input name="title" required placeholder="短編タイトル"></label>
+    <label class="wide">作りたい動画<textarea name="request" required rows="4" placeholder="登場人物、場所、出来事、雰囲気"></textarea></label>
+    <label>スタイル<select name="style"><option value="anime">アニメ</option><option value="live">実写</option><option value="3d">3Dスタイライズド</option></select></label>
+    <label>画面<select name="aspect"><option>16:9</option><option>9:16</option><option>1:1</option></select></label>
+    <fieldset class="wide character-create-options"><legend>登場キャラクター（最大8人）</legend><p>指定した全員をCodexが設計し、1人ずつキャラクターシートと承認カードを作成します。空欄ならストーリーからAIが提案します。</p><div id="character-create-list"></div><button id="add-character" type="button" class="btn">＋ キャラクターを追加</button></fieldset>
+    <fieldset class="wide cinema-create-options"><legend>制作方式</legend><label>モード<select name="productionMode"><option value="single-generation">Single Generation</option><option value="cinema-production">Cinema Production</option></select></label><label>目標尺<input name="cinemaDuration" type="number" min="15" max="60" step="1" value="30"><span>秒（Cinema時）</span></label><label>納品解像度<select name="resolution"><option value="1080p">Full HD</option><option value="4k" selected>4K Delivery</option></select></label><label>Montage Pacing<select name="pacing"><option value="single-shot">Single Shot</option><option value="calm">Calm</option><option value="dynamic" selected>Dynamic</option><option value="chaotic">Chaotic</option></select></label></fieldset>
+    <fieldset class="wide"><legend>AI動画エンジン</legend>${Object.entries(state.engines).map(([id, engine]) => `<label class="engine-option"><input type="radio" name="engine" value="${id}" ${id === 'auto' ? 'checked' : ''}><span><strong>${id === 'auto' ? '✦ おまかせ' : engine.model}</strong><small>${esc(engine.label)}</small></span></label>`).join('')}</fieldset>
+    <fieldset class="wide storyboard-options"><legend>絵コンテの確認形式</legend><label class="engine-option"><input type="radio" name="storyboardMode" value="text"><span><strong>文字のみ</strong><small>カット、カメラ、芝居、尺を文章で確認</small></span></label><label class="engine-option"><input type="radio" name="storyboardMode" value="image"><span><strong>画像のみ</strong><small>Codexが全シーンを1枚の絵コンテに作画</small></span></label><label class="engine-option"><input type="radio" name="storyboardMode" value="both" checked><span><strong>文字＋画像</strong><small>画と演出指示を並べて確認（おすすめ）</small></span></label><p>画像モードでも、動画生成に必要な構造化カットデータは内部で保持します。</p></fieldset>
+    <div class="wide check-row"><label><input type="checkbox" name="dialogue" checked> セリフあり</label><label><input type="checkbox" name="narration"> ナレーション</label></div>
+    <label>言語<input name="language" value="日本語"></label><label>クレジット上限<input name="creditLimit" type="number" value="100"></label>
+    <button class="btn primary wide" type="submit">プロジェクトを作成</button>
+  </form>`;
+  const characterList = $('#character-create-list');
+  appendCharacterDraft(characterList);
+  $('#add-character').addEventListener('click', () => appendCharacterDraft(characterList));
   $('#new-form').addEventListener('submit', async (event) => {
-    event.preventDefault(); const form = event.currentTarget;
-    const payload = Object.fromEntries(new FormData(form)); payload.dialogue = form.dialogue.checked; payload.narration = form.narration.checked; payload.nativeAudio = true;
+    event.preventDefault();
+    const form = event.currentTarget;
+    const characters = $$('.character-create-row', form).map((row) => ({
+      name: $('[data-character-name]', row).value.trim(),
+      role: $('[data-character-role]', row).value.trim(),
+      description: $('[data-character-description]', row).value.trim(),
+    })).filter((item) => item.name || item.role || item.description);
+    if (characters.some((item) => !item.name)) return toast('役割や人物像を設定したキャラクターには名前を入力してください', 'error');
+    const characterNames = characters.map((item) => item.name.normalize('NFKC').toLocaleLowerCase('ja-JP'));
+    if (new Set(characterNames).size !== characterNames.length) return toast('キャラクター名は重複できません', 'error');
+    const payload = Object.fromEntries(new FormData(form));
+    payload.characters = characters; payload.dialogue = form.dialogue.checked; payload.narration = form.narration.checked; payload.nativeAudio = true; payload.cinemaDuration = Number(payload.cinemaDuration);
     try {
       const result = await api('/api/projects', { method: 'POST', body: JSON.stringify(payload) });
       $('#modal').hidden = true;
@@ -843,7 +1111,7 @@ const openNewProject = () => {
 
 const schedulePoll = () => {
   clearTimeout(state.pollTimer);
-  if (state.project?.running || state.project?.rendering || (state.project?.aiRequests ?? []).some((request) => request.status === 'running')) state.pollTimer = setTimeout(async () => {
+  if (state.project?.running || state.project?.rendering || EXECUTION_ACTIVE.has(latestExecution()?.status) || (state.project?.aiRequests ?? []).some((request) => request.status === 'running')) state.pollTimer = setTimeout(async () => {
     const wasRunning = state.project?.running;
     const target = state.project?.runningTarget;
     await loadProject(state.project.slug, { preserve: true });
@@ -861,9 +1129,9 @@ const loadProjects = async () => {
   } catch {
     throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
   }
-  if (health.apiVersion !== 5) throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
+  if (health.apiVersion !== 8) throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
   const [projects, engines, balance] = await Promise.all([api('/api/projects'), api('/api/engines'), api('/api/balance')]);
-  state.projects = projects.projects; state.engines = engines.engines; state.balance = balance;
+  state.projects = projects.projects; state.engines = engines.engines; state.cinemaCapabilities = engines.cinema ?? {}; state.balance = balance;
   const select = $('#project-select'); select.innerHTML = `<option value="">プロジェクトを選択</option>${state.projects.map((project) => `<option value="${project.slug}">${esc(project.meta?.title || project.slug)}</option>`).join('')}`;
   renderBalance();
 };

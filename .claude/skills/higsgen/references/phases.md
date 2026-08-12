@@ -3,8 +3,9 @@
 各フェーズの入出力と手順。テンプレートは `../templates/` にある。
 成果物はすべて `projects/<slug>/` 直下に置く。
 
-> **生成方式 = シングルジェネレーション**: 動画は Phase 5 で **1 回の生成で完成尺を 1 本**作る。
-> エンジンは brief.md で確定する:
+> **生成方式は `cinema.json` で選ぶ**。`single-generation` は Phase 5 で完成尺を1回生成する。
+> `cinema-production` は目標尺15〜60秒・納品キャンバス最大4Kで、ショットごとにModel Adapter、
+> Camera Grammar、Cast、Locationを指定して生成し、Phase 6で統合する。各生成の上限は次のとおり:
 >
 > | エンジン | model | 尺（固定） | 解像度 | 特記 |
 > |---------|-------|-----------|--------|------|
@@ -12,7 +13,8 @@
 > | Seedance 2.5 | `seedance_2_5` | **30 秒** | 〜720p | mode: t2v / omni_reference（参照あり時）、ネイティブ音声 |
 > | MiniMax H3 | `minimax_h3` | **15 秒** | 2K 固定 | image/video/audio_references。**音声生成なし（無音出力）** |
 >
-> カットごとの尺配分は **AI（Codex/Claude）に一任**。合計だけ厳守する。
+> カットごとの尺配分は **AI（Codex/Claude）に一任**。`single-generation` はエンジン固定尺、
+> `cinema-production` は `targetDuration` と `pacingPlan` を守る。
 > MiniMax H3 選択時は、セリフ・ナレーション・BGM を Phase 5c で別生成し Phase 6 で合成する
 > （Phase 1 の音声原稿とタイミング設計が特に重要になる）。
 
@@ -28,7 +30,8 @@
 ヘッドレス実行し、成果物を確認待ちにして停止する。**
 
 1. 依頼から以下を確定する（不明項目は提案値で埋めて明記）:
-   - **エンジン**: Seedance 2（15 秒）/ Seedance 2.5（30 秒）/ MiniMax H3（15 秒・2K・無音）
+   - **制作モード**: single-generation / cinema-production（15〜60秒、最大4K）
+   - **既定エンジン**: Seedance 2（15 秒）/ Seedance 2.5（30 秒）/ MiniMax H3（15 秒・2K・無音）
      → 尺はエンジンで自動確定。**おまかせモード**の場合はセリフあり → Seedance 2.0、
      なし → MiniMax H3 で解決する（Phase 1 でセリフ有無が変わったら再解決し
      brief.md と meta.json を更新する）
@@ -36,8 +39,10 @@
    - **スタイルキーワード**: 全プロンプト末尾に付ける英語キーワード列
    - **アスペクト比**: 16:9 / 9:16 / 1:1
    - **音声方針**: ネイティブ音声（generate_audio）、ナレーション有無、言語
+   - **登場キャラクター**: UIで最大8人まで名前・役割・人物像を指定可能。指定がある場合は
+     brief.md / meta.json の全員を固定要件とし、ストーリー都合で削除・統合・改名しない
    - **クレジット上限**: 既定 100
-2. 概算クレジット（キャラシート数枚 + 動画 1 本）を見積り、brief.md に記載する。
+2. 概算クレジット（キャラシート + singleは動画1本 / cinemaは全ショット）を見積り、brief.md に記載する。
 
 ---
 
@@ -47,7 +52,7 @@
 **出力**: `story.md`（templates/story.md を埋める）
 
 1. ログライン（1 文）→ あらすじ（3〜5 文）→ 三幕構成 → シーンリストの順に書く。
-2. 完成尺が 15/30 秒と短いため、**1 つの感情・1 つの出来事に絞る**（起承転結のミニマル版）。
+2. 完成尺は `cinema.json` の目標尺（singleは15/30秒、cinemaは15〜60秒）に合わせ、中心となる感情・出来事を絞る。
 3. シーンリストは各シーンに「場所 / 時間帯 / 登場キャラ / 起きること / 感情ビート」を持たせる。
 4. セリフ・ナレーションがある場合は下書きまで書く。尺内で読み切れる文字数にする
    （日本語ナレーション目安: 15 秒 ≒ 90 字、30 秒 ≒ 180 字）。
@@ -62,7 +67,8 @@
 ### 2a. 設計（Codex に委譲）
 
 1. `references/codex-delegation.md` に従い、templates/codex-character-prompt.md を埋めて
-   Codex を実行。Codex が `characters.md` を書く。
+   Codex を実行。Codex が `characters.md` を書く。brief.md / meta.json に複数キャラクターの
+   ユーザー指定がある場合は、**指定された全員を1人ずつ独立した設計として必ず含める**。
 2. Claude がレビュー: 全キャラに **英語カノニカル記述ブロック** があるか、ストーリーの
    役割と矛盾がないかを確認。不足があれば差し戻すか Claude が補筆する。
 
@@ -100,7 +106,7 @@
 
 ## Phase 3 — 絵コンテ（Codex ＝ 絵コンテアーティスト）
 
-**入力**: `story.md`, `characters.md`, `brief.md`, `meta.json`（エンジン＝合計尺、`storyboardMode`＝確認形式）
+**入力**: `story.md`, `characters.md`, `brief.md`, `meta.json`, `cinema.json`（制作目標尺・Pacing・確認形式）
 **出力**: 全形式で `storyboard.md`、`image` / `both` では加えて `assets/frames/storyboard-sheet.svg`（または同名の png/webp/jpg）
 
 1. `references/codex-delegation.md` に従い、templates/codex-storyboard-prompt.md の
@@ -109,7 +115,8 @@
    `assets/frames/storyboard-sheet.svg` も作る。画像は文字枠だけではなく、各カットの
    背景・人物配置・ポーズ・主要アイテム・カメラ構図を描き、動きを矢印で示す。
 2. Claude がレビュー（差し戻し基準）:
-   - **カット合計秒数がエンジンの尺（15 or 30 秒）に一致**しているか（±0 秒。1 生成なので厳密）
+   - **カット合計秒数が制作目標尺に一致**しているか（singleはエンジン尺に厳密一致、cinemaは±0.25秒）
+   - cinema-productionではMontage Pacingの推奨ショット数・ショット尺レンジから意図なく外れていないか
    - 各カットの尺は Codex の裁量（目安 2〜8 秒）だが、極端な偏りがないか
    - 各カットに「シーン / 登場キャラ / カメラ / 芝居 / セリフ・SE / 秒数 / トランジション」が揃うか
    - `image` / `both` では画像が1枚だけで、全カットの画が番号順に入り、承認済み
@@ -129,11 +136,12 @@
 
 ## Phase 4 — ショットプロンプト（Claude ＝ アニメーター指示）
 
-**入力**: `storyboard.md`, `characters.md`, `brief.md`
-**出力**: `shotlist.md`（＝ **1 本のマスタープロンプト** + パラメータ）
+**入力**: `storyboard.md`, `characters.md`, `brief.md`, `cinema.json`
+**出力**: `shotlist.md` + cinema-productionでは `cinema-plan.json`
 
-絵コンテ全体を **1 つのマルチショット動画プロンプト**に翻訳する（Seedance 2.x は
-ショット区切りの構造化プロンプトを解釈できる）。templates/shotlist.md の形式で:
+single-generationでは絵コンテ全体を **1つのマルチショット動画プロンプト**に翻訳する。
+cinema-productionでは各ショットを独立プロンプトへ翻訳し、UI/Production Graphが生成した
+`cinema-plan.json` のModel Adapter、Camera Directive、Cast、Location、segmentCountを維持する。
 
 1. **master_prompt**: 冒頭にスタイル・トーン・カメラ全体方針 → 続けてカットごとに
    `Shot N (Xs): カメラ + 登場キャラ（名前で参照）+ 芝居 + 背景・照明` を時系列で列挙 →
@@ -153,33 +161,38 @@
 ## Phase 5 — 生成（Higgsfield MCP ハンドオフ）
 
 **入力**: `shotlist.md`
-**出力**: `assets/clips/`（本編）+ `assets/audio/`（VO/BGM）+ 更新された `ledger.md`
+**出力**: `assets/clips/main.mp4` または `assets/clips/shots/` + `assets/audio/` + 更新された `ledger.md`
 
 ツール呼び出し規約は **references/higgsfield-handoff.md** に従う。
+
+Studio UI から開始した場合は、`cinemaExecutions` / `executionTasks` の耐久実行契約を使う。
+生成workerは `awaiting-quote` を全件実測してから `queued` タスクだけをclaimし、各完了時に
+`jobId`、`ledgerRecorded: true`、成功時は検証済み `localPath` を返す。サーバー再起動時に
+実行中タスクは自動で再キューされる。API手順は **references/higgsfield-handoff.md** を参照する。
 
 0. **承認ゲート通過（必須・機械的に強制）**: `scripts/gate-phase5.sh <slug>` を実行し、
    `OK`（exit 0）を確認する。全キャラクター + 絵コンテが approved でないと通行証
    （`_ui/phase5-clearance.json`・有効 2 時間）が発行されず、`.claude/settings.json` の
    PreToolUse フックが `generate_video` の実行自体をブロックする（`get_cost` は通る）。
    NG の場合は未承認項目を解消（承認依頼 or フィードバック反映の再生成）してから戻る。
-1. **コスト見積り**: 本番と同じパラメータに `get_cost: true` を付けて見積り →
-   クレジットガード判定（上限超過見込みならユーザー承認を待つ）。
-2. **動画生成（1 回）**: `generate_video` を master_prompt + refs + params で実行。
+1. **コスト見積り**: 本番と同じパラメータに `get_cost: true` を付ける。cinema-productionでは
+   **全ショット/全セグメントを個別見積りして合算** → クレジットガード判定（上限超過ならユーザー承認を待つ）。
+2. **動画生成**: single-generationは1回、cinema-productionは `cinema-plan.json` の順にショット/セグメントを生成する。
    - medias: キャラシート job_id を `image_references` で渡す
    - `recovery_tool` が返ったら即座に呼ぶ / `adjustments` に従う
-3. **QC**: 結果を確認（キャラ一貫性・カット進行・尺）。NG の場合は master_prompt の
+3. **QC**: 結果を確認（キャラ一貫性・カット進行・尺・Camera Grammar・画面方向）。NG の場合は該当プロンプトの
    該当ショット行を修正して再生成（**再生成は 1 回まで。それ以上はユーザーに相談**）。
 4. **音声（必要時）**: ナレーションは音声モデルで別生成 → `assets/audio/vo.mp3`。
    BGM を足す場合は generate_audio 系モデルで生成 → `assets/audio/bgm.mp3`。
    ※ ネイティブ音声（SFX・環境音）は動画生成に含まれる。ナレーション中心の作品では
    競合を避けるため `generate_audio: false` も検討する。
-5. 本編を `assets/clips/main.mp4` にダウンロードし、`ledger.md` に記録する。
+5. singleは `assets/clips/main.mp4`、cinemaは `assets/clips/shots/<order>-<shotId>-<segment>.mp4` に保存し、各生成を台帳に記録する。
 
 ---
 
 ## Phase 6 — 編集・納品（Claude ＝ エディター）
 
-**入力**: `assets/clips/main.mp4`, `assets/audio/`
+**入力**: `assets/clips/main.mp4` または `assets/clips/shots/`, `assets/audio/`, `cinema-plan.json`
 **出力**: `out/<slug>_final.mp4`
 
 Studio 2 では `storyboard.md` から `timeline.json v2` が自動生成される。シーン長、素材IN/OUT、
@@ -187,12 +200,17 @@ Transform、クロップ、音声、トランジションを非破壊で保存�
 `_ui/ai-requests.json` に pending の依頼がある場合は、対象シーンと承認状態を確認し、クレジットが
 発生する AI 延長・再生成は実行前にクレジットガードを通す。完了後は生成テイクと request status を更新する。
 
-1. 追加音声がない場合: `assets/clips/main.mp4` を `out/<slug>_final.mp4` にコピーして完了。
+1. single-generationで追加音声がない場合は `assets/clips/main.mp4` を完成素材にする。
+   cinema-productionではショットを計画順に連結し、目標尺・納品解像度へ正規化する。
+   Studio UI の耐久実行では全生成タスク成功後に `render-final` が自動作成され、ローカル
+   `local-ffmpeg-phase6` workerが音声有無・フレームレート・キャンバスを正規化して連結する。
+   workerはワークスペース外のパスを拒否し、実ファイルが空でないことを検証してから完了にする。
 2. VO/BGM がある場合: `which ffmpeg` を確認し、音声を合成する
    （音量: セリフ > ナレーション > BGM。BGM は -14〜-18dB 目安でダッキング）。
    ffmpeg がなければ素材一式と合成指示を納品する。
 3. **QA チェックリスト**:
-   - [ ] 尺がエンジン規定（15/30 秒）どおり
+   - [ ] 尺が制作目標（singleは15/30秒、cinemaは15〜60秒）どおり
+   - [ ] cinema-productionの納品キャンバスが設定解像度（1080p / 4K）どおり
    - [ ] カット進行が storyboard.md と一致
    - [ ] キャラの外見が全ショットで一貫
    - [ ] 音声と映像のタイミングが合っている

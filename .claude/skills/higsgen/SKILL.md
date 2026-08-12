@@ -9,8 +9,13 @@ description: キャラクターを使ったストーリー動画（アニメ・�
 アニメも実写も同じフローで作る（スタイルは Phase 0 で決め、キャラシートのプリセットと
 モデル選定だけが変わる）。
 
-**生成方式はシングルジェネレーション**: 動画エンジンを brief.md で選び、Phase 5 で
-1 回の生成で完成尺の動画を 1 本作る。カットごとの尺配分は AI（Codex/Claude）に一任。
+**生成方式は2種類**。`cinema.json` の `mode` を正とする。
+
+- `single-generation`: 従来方式。Phase 5で1回生成し、エンジン固定尺の完成動画を作る。
+- `cinema-production`: 最大60秒・最大4Kの制作方式。`cinema-plan.json` に従い、ショットごとに
+  Model Adapter / Camera Grammar / Cast / Locationを指定して生成し、Phase 6で統合する。
+
+カットごとの尺配分は AI（Codex/Claude）に一任するが、制作モードの目標尺とMontage Pacingを守る。
 
 | エンジン | model | 尺（固定） | 音声 |
 |---------|-------|-----------|------|
@@ -40,9 +45,9 @@ description: キャラクターを使ったストーリー動画（アニメ・�
 | 0 企画 | Claude | `brief.md` | 設定が確定し、UI新規制作ではユーザー承認済み |
 | 1 ストーリー | Claude | `story.md` | ユーザー確認（対話中の場合）または自己レビュー |
 | 2 キャラクター | Codex → Higgsfield | `characters.md` + `assets/characters/` + `approvals.json` | **全キャラのシートがユーザー承認済み**（rejected はフィードバック反映で再生成） |
-| 3 絵コンテ | Codex | 全形式で `storyboard.md`、画像形式では `assets/frames/storyboard-sheet.*` + `approvals.json` | 選択形式の成果物が揃い、カット合計＝エンジン尺に厳密一致 + **ユーザー承認済み** |
-| 4 ショットプロンプト | Claude | `shotlist.md` | マスタープロンプト・参照 job_id・params が揃う |
-| 5 生成 | Claude → Higgsfield | `assets/clips/main.mp4` + `ledger.md` | **`scripts/gate-phase5.sh` が OK**（未承認はフックが generate_video をブロック）+ 本編が QC 通過 |
+| 3 絵コンテ | Codex | 全形式で `storyboard.md`、画像形式では `assets/frames/storyboard-sheet.*` + `approvals.json` | 選択形式の成果物が揃い、カット合計＝制作目標尺 + **ユーザー承認済み** |
+| 4 ショットプロンプト | Claude | `shotlist.md` + 制作モードでは `cinema-plan.json` | 全ショットのプロンプト・参照・生成モデル・Camera Directive が揃う |
+| 5 生成 | Claude → Higgsfield | `assets/clips/main.mp4` または `assets/clips/shots/` + `ledger.md` | **`scripts/gate-phase5.sh` が OK**（未承認はフックが generate_video をブロック）+ 全テイクが QC 通過 |
 | 6 編集 | Claude + ffmpeg | `out/<slug>_final.mp4` | 尺・ショット進行・音声が絵コンテと一致 |
 
 各フェーズの詳細手順: **references/phases.md**（フェーズ開始時に該当セクションを読む）
