@@ -86,6 +86,21 @@ test('durable jobs survive reload and running jobs recover as interrupted', asyn
   assert.match(jobs[0].error, /restarted/);
 });
 
+test('platform status counts are scoped to the authenticated organizations', async () => {
+  const { service } = await fixture();
+  await service.createProduction({ workspaceId: service.defaultWorkspaceId, title: 'Visible' }, 'owner-user');
+  const privateOrganization = await service.createOrganization({ name: 'Private Studio' }, 'private-owner');
+  const privateWorkspace = await service.createWorkspace({ organizationId: privateOrganization.id, name: 'Private Work' }, 'private-owner');
+  await service.createProduction({ workspaceId: privateWorkspace.id, title: 'Hidden' }, 'private-owner');
+
+  const ownerStatus = await service.status('owner-user');
+  const privateStatus = await service.status('private-owner');
+  assert.equal(ownerStatus.counts.organizations, 1);
+  assert.equal(ownerStatus.counts.productions, 1);
+  assert.equal(privateStatus.counts.organizations, 1);
+  assert.equal(privateStatus.counts.productions, 1);
+});
+
 test('legacy project import is idempotent and creates graph assets and approvals', async () => {
   const { projectsDir, service } = await fixture();
   const projectDir = path.join(projectsDir, 'demo-film');

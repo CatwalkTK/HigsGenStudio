@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
+import { analyticsSummary } from './analytics.mjs';
 import { assertPermission, assertRole } from './rbac.mjs';
 import { createCinemaPlan, normalizeCinemaConfig } from './cinema.mjs';
 import { approvalGate, buildGenerationTasks, EXECUTION_ACTIVE_STATUSES, summarizeExecution } from './execution.mjs';
@@ -14,11 +15,12 @@ const notFound = (label) => {
 };
 
 export class PlatformService {
-  constructor({ store, models, localUserId = 'local-user', root = null }) {
+  constructor({ store, models, localUserId = 'local-user', root = null, objectStorage = null }) {
     this.store = store;
     this.models = models;
     this.localUserId = localUserId;
     this.root = root ? path.resolve(root) : null;
+    this.objectStorage = objectStorage;
     this.defaultOrganizationId = 'org_local';
     this.defaultWorkspaceId = 'workspace_local';
   }
@@ -53,16 +55,37 @@ export class PlatformService {
 
   async status(userId = this.localUserId) {
     const state = await this.store.read();
+    const organizationIds = new Set(state.memberships.filter((item) => item.userId === userId).map((item) => item.organizationId));
+    const workspaceIds = new Set(state.workspaces.filter((item) => organizationIds.has(item.organizationId)).map((item) => item.id));
+    const productionIds = new Set(state.productions.filter((item) => workspaceIds.has(item.workspaceId)).map((item) => item.id));
+    const sequenceIds = new Set(state.sequences.filter((item) => productionIds.has(item.productionId)).map((item) => item.id));
+    const sceneIds = new Set(state.scenes.filter((item) => sequenceIds.has(item.sequenceId)).map((item) => item.id));
+    const shotIds = new Set(state.shots.filter((item) => sceneIds.has(item.sceneId)).map((item) => item.id));
+    const executionIds = new Set(state.cinemaExecutions.filter((item) => productionIds.has(item.productionId)).map((item) => item.id));
+    const visibleCounts = {
+      organizations: organizationIds.size,
+      workspaces: workspaceIds.size,
+      productions: productionIds.size,
+      sequences: sequenceIds.size,
+      scenes: sceneIds.size,
+      shots: shotIds.size,
+      takes: state.takes.filter((item) => shotIds.has(item.shotId)).length,
+      assets: state.assets.filter((item) => productionIds.has(item.productionId)).length,
+      castProfiles: state.castProfiles.filter((item) => workspaceIds.has(item.workspaceId)).length,
+      locations: state.locations.filter((item) => workspaceIds.has(item.workspaceId)).length,
+      jobs: state.jobs.filter((item) => productionIds.has(item.productionId)).length,
+      cinemaExecutions: executionIds.size,
+      executionTasks: state.executionTasks.filter((item) => executionIds.has(item.executionId)).length,
+    };
     return {
       ok: true,
       version: state.version,
       revision: state.revision,
       backend: this.store.backend,
+      objectStorage: { provider: this.objectStorage?.provider ?? 'disabled', configured: this.objectStorage?.configured === true },
       userId,
       defaults: { organizationId: this.defaultOrganizationId, workspaceId: this.defaultWorkspaceId },
-      counts: Object.fromEntries([
-        'organizations', 'workspaces', 'productions', 'sequences', 'scenes', 'shots', 'takes', 'assets', 'castProfiles', 'locations', 'jobs', 'cinemaExecutions', 'executionTasks',
-      ].map((collection) => [collection, state[collection].length])),
+      counts: visibleCounts,
     };
   }
 
@@ -155,6 +178,12 @@ export class PlatformService {
     const state = await this.store.read();
     this.authorize(state, userId, organizationId, 'organization.manage');
     return state.memberships.filter((item) => item.organizationId === organizationId);
+  }
+
+  async organizationAnalytics(organizationId, userId) {
+    const state = await this.store.read();
+    this.authorize(state, userId, organizationId, 'production.view');
+    return analyticsSummary(state, organizationId);
   }
 
   async addMember(organizationId, input, userId) {
@@ -694,6 +723,90 @@ export class PlatformService {
       approvals: state.approvals.filter((item) => item.productionId === productionId),
       jobs: state.jobs.filter((item) => item.productionId === productionId),
     };
+  }
+
+  async createAssetUpload(productionId, input, userId) {
+    const state = await this.store.read();
+    const organizationId = this.organizationForProduction(state, productionId);
+    this.authorize(state, userId, organizationId, 'asset.write');
+    const production = state.productions.find((item) => item.id === productionId);
+    const uploadInput = input && typeof input === 'object' ? input : {};
+    const originalName = path.basename(String(uploadInput.fileName ?? '').trim()).slice(0, 255);
+    const contentType = String(uploadInput.contentType ?? 'application/octet-stream').trim().toLowerCase();
+    const declaredSize = Number(uploadInput.size);
+    if (!originalName || !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(contentType)) {
+      const error = new Error('fileName and a valid contentType are required');
+      error.statusCode = 422;
+      throw error;
+    }
+    if (!Number.isSafeInteger(declaredSize) || declaredSize <= 0 || declaredSize > 2 * 1024 * 1024 * 1024) {
+      const error = new Error('size must be an integer between 1 byte and 2 GiB');
+      error.statusCode = 422;
+      throw error;
+    }
+    const assetId = makeId('asset');
+    const safeName = originalName.normalize('NFKC').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^\.+/, '').slice(-180) || 'upload.bin';
+    const storageKey = `organizations/${organizationId}/workspaces/${production.workspaceId}/productions/${productionId}/${assetId}-${safeName}`;
+    const upload = await this.objectStorage.presignUpload(storageKey, {
+      contentType,
+      expiresIn: Number(uploadInput.expiresIn ?? 900),
+    });
+    const asset = await this.store.transaction((next) => {
+      this.authorize(next, userId, organizationId, 'asset.write');
+      const created = entity(assetId, {
+        productionId,
+        kind: String(uploadInput.kind ?? 'upload'),
+        name: originalName,
+        storageProvider: this.objectStorage.provider,
+        storageKey,
+        mime: contentType,
+        size: declaredSize,
+        status: 'uploading',
+        metadata: uploadInput.metadata && typeof uploadInput.metadata === 'object' ? uploadInput.metadata : {},
+        createdBy: userId,
+      });
+      next.assets.push(created);
+      return created;
+    });
+    return { asset, upload };
+  }
+
+  async completeAssetUpload(assetId, userId) {
+    const state = await this.store.read();
+    const asset = state.assets.find((item) => item.id === assetId);
+    if (!asset) throw notFound('Asset');
+    const organizationId = this.organizationForProduction(state, asset.productionId);
+    this.authorize(state, userId, organizationId, 'asset.write');
+    if (asset.storageProvider !== this.objectStorage?.provider) {
+      const error = new Error('Asset storage provider is not active');
+      error.statusCode = 409;
+      throw error;
+    }
+    const evidence = await this.objectStorage.verifyObject(asset.storageKey, { expectedSize: asset.size });
+    return this.store.transaction((next) => {
+      this.authorize(next, userId, organizationId, 'asset.write');
+      const current = next.assets.find((item) => item.id === assetId);
+      if (!current) throw notFound('Asset');
+      current.status = 'ready';
+      current.size = evidence.size;
+      current.metadata = { ...(current.metadata ?? {}), etag: evidence.etag, verifiedAt: now() };
+      current.updatedAt = now();
+      return structuredClone(current);
+    });
+  }
+
+  async assetDownload(assetId, userId) {
+    const state = await this.store.read();
+    const asset = state.assets.find((item) => item.id === assetId);
+    if (!asset) throw notFound('Asset');
+    const organizationId = this.organizationForProduction(state, asset.productionId);
+    this.authorize(state, userId, organizationId, 'production.view');
+    if (asset.status !== 'ready' || asset.storageProvider !== this.objectStorage?.provider) {
+      const error = new Error('Asset is not available from the active object storage provider');
+      error.statusCode = 409;
+      throw error;
+    }
+    return { asset, download: await this.objectStorage.presignDownload(asset.storageKey, { expiresIn: 300 }) };
   }
 
   async createJob(input, userId = null) {

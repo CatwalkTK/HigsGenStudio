@@ -107,6 +107,7 @@ export const buildAiEditWorkerPrompt = ({ slug, request, port }) => {
     stems: '分離音声をprojects配下へ保存し、result={outputs:{dialogue,bgm,ambience,sfx}}を返す。',
   }[request.resultKind];
   return `/higsgen projects/${slug} のP3 AI編集workerとして依頼 ${request.id} だけを処理してください。
+HIGSGEN_SERVICE_TOKEN が設定されている場合は、全API呼び出しに Authorization: Bearer $HIGSGEN_SERVICE_TOKEN を付けてください。
 最初に GET ${endpoint} で依頼の最新状態を読み、status=runningの場合だけ続行してください。
 依頼タイプ: ${request.type}
 指示: ${request.instruction || '依頼データに従う'}

@@ -1,4 +1,4 @@
-# 🎬 HIGSGEN Studio
+# 🎬 HIGSGEN Studio Enterprise
 
 [日本語](README.md) · **English** · [Français](README.fr.md)
 
@@ -164,10 +164,33 @@ Phase 6  Edit (timeline UI / ffmpeg) → out/           audio mix, cut adjustmen
 ### Getting started
 
 ```bash
-git clone https://github.com/CatwalkTK/HigsGenSutudio.git
-cd HigsGenSutudio
+git clone https://github.com/CatwalkTK/HigsGenStudioEnterprise.git
+cd HigsGenStudioEnterprise
 node ui/server.mjs        # → http://localhost:4649
 ```
+
+### Enterprise control plane and production deployment
+
+The Enterprise control plane persists Organization → Workspace → Production → Sequence → Scene → Shot → Take,
+plus assets, approvals and durable jobs. Local development uses atomic JSON state. Set `DATABASE_URL` to use
+PostgreSQL with transactional state and normalized `higsgen_analytics_*` projections.
+
+Development defaults to `HIGSGEN_AUTH_MODE=local`. Production defaults to OIDC and fails closed when configuration
+is missing. Use one of the following modes:
+
+| Mode | Required configuration |
+|------|------------------------|
+| `oidc` | `HIGSGEN_OIDC_ISSUER`, `HIGSGEN_OIDC_AUDIENCE`; optional JWKS URI and user-claim override |
+| `trusted-proxy` | `HIGSGEN_PROXY_SHARED_SECRET`; the proxy must strip incoming `x-higsgen-*` headers before adding verified identity headers. Writes also require `X-HIGSGEN-CSRF: 1` |
+| worker | `HIGSGEN_SERVICE_TOKEN`; the service user must have the required RBAC membership |
+
+S3-compatible signed uploads are enabled with `HIGSGEN_S3_ENDPOINT`, `HIGSGEN_S3_REGION`,
+`HIGSGEN_S3_BUCKET`, `HIGSGEN_S3_ACCESS_KEY_ID`, and `HIGSGEN_S3_SECRET_ACCESS_KEY`.
+An uploaded object is not marked ready until the completion API verifies its existence and declared size.
+
+Useful checks are `npm run check`, `npm test`, and `npm run test:e2e`. CI additionally runs PostgreSQL,
+FFmpeg and Chromium integration tests. Organization analytics are available from
+`GET /api/platform/organizations/:id/analytics`.
 
 ---
 
@@ -202,7 +225,7 @@ scripts/new-project.sh <slug>
 ## Repository layout
 
 ```
-HigsGenSutudio/
+HigsGenStudioEnterprise/
 ├── README.md / README.en.md / README.fr.md
 ├── CLAUDE.md                        # project rules for Claude Code
 ├── AGENTS.md                        # project rules for Codex CLI

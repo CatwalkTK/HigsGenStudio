@@ -1,4 +1,4 @@
-# 🎬 HIGSGEN Studio
+# 🎬 HIGSGEN Studio Enterprise
 
 [日本語](README.md) · [English](README.en.md) · **Français**
 
@@ -165,10 +165,33 @@ Phase 6  Montage (timeline / ffmpeg)  → out/           mixage audio, ajustemen
 ### Démarrage
 
 ```bash
-git clone https://github.com/CatwalkTK/HigsGenSutudio.git
-cd HigsGenSutudio
+git clone https://github.com/CatwalkTK/HigsGenStudioEnterprise.git
+cd HigsGenStudioEnterprise
 node ui/server.mjs        # → http://localhost:4649
 ```
+
+### Plan de contrôle Enterprise et déploiement
+
+Le plan de contrôle conserve Organization → Workspace → Production → Sequence → Scene → Shot → Take,
+ainsi que les assets, validations et tâches durables. Le développement local utilise un état JSON atomique.
+Définissez `DATABASE_URL` pour PostgreSQL et les projections analytiques normalisées `higsgen_analytics_*`.
+
+Le développement utilise `HIGSGEN_AUTH_MODE=local` par défaut. En production, OIDC est le mode par défaut et
+le serveur refuse de démarrer si la configuration est incomplète.
+
+| Mode | Configuration requise |
+|------|------------------------|
+| `oidc` | `HIGSGEN_OIDC_ISSUER`, `HIGSGEN_OIDC_AUDIENCE` ; URI JWKS et claim utilisateur facultatifs |
+| `trusted-proxy` | `HIGSGEN_PROXY_SHARED_SECRET` ; le proxy doit supprimer les en-têtes `x-higsgen-*` entrants avant d'ajouter l'identité vérifiée. Les écritures exigent aussi `X-HIGSGEN-CSRF: 1` |
+| worker | `HIGSGEN_SERVICE_TOKEN` ; l'utilisateur de service doit disposer des droits RBAC nécessaires |
+
+Les uploads signés compatibles S3 utilisent `HIGSGEN_S3_ENDPOINT`, `HIGSGEN_S3_REGION`,
+`HIGSGEN_S3_BUCKET`, `HIGSGEN_S3_ACCESS_KEY_ID` et `HIGSGEN_S3_SECRET_ACCESS_KEY`.
+Un objet n'est disponible qu'après vérification de son existence et de sa taille déclarée.
+
+Les contrôles locaux sont `npm run check`, `npm test` et `npm run test:e2e`. La CI teste également PostgreSQL,
+FFmpeg et Chromium. Les statistiques par organisation sont exposées par
+`GET /api/platform/organizations/:id/analytics`.
 
 ---
 
@@ -204,7 +227,7 @@ scripts/new-project.sh <slug>
 ## Structure du dépôt
 
 ```
-HigsGenSutudio/
+HigsGenStudioEnterprise/
 ├── README.md / README.en.md / README.fr.md
 ├── CLAUDE.md                        # règles du projet pour Claude Code
 ├── AGENTS.md                        # règles du projet pour Codex CLI

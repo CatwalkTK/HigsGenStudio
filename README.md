@@ -1,4 +1,4 @@
-# 🎬 HIGSGEN Studio
+# 🎬 HIGSGEN Studio Enterprise
 
 **日本語** · [English](README.en.md) · [Français](README.fr.md)
 
@@ -185,8 +185,8 @@ Phase 6  編集（タイムライン UI / ffmpeg）→ out/         ショット
 ### 起動
 
 ```bash
-git clone https://github.com/CatwalkTK/HigsGenSutudio.git
-cd HigsGenSutudio
+git clone https://github.com/CatwalkTK/HigsGenStudioEnterprise.git
+cd HigsGenStudioEnterprise
 node ui/server.mjs        # → http://localhost:4649
 ```
 
@@ -201,7 +201,7 @@ Organization → Workspace → Production → Sequence → Scene → Shot → Ta
 
 ローカル開発では `state/platform.json` を原子的に保存するため追加セットアップは不要です。
 PostgreSQL を利用する場合は `npm install` 後に `DATABASE_URL` を設定してください。サーバーが
-`db/migrations/001_platform_state.sql` 相当のテーブルを初期化し、同じデータ契約で動作します。
+`db/migrations/` 相当の状態テーブルと分析投影テーブルを初期化し、同じデータ契約で動作します。
 
 ```bash
 npm run platform:migrate  # 既存 projects/ を明示的に再同期
@@ -219,11 +219,45 @@ P3では、AI延長・再生成・連続性検査・ステム分離・AIリフ�
 
 主なAPIは `/api/platform/status`、`/api/platform/organizations`、
 `/api/platform/productions/:id/graph`、`/api/platform/jobs`、
-`/api/platform/model-adapters`、`/api/platform/productions/:id/cinema-plan`、
+`/api/platform/model-adapters`、`/api/platform/organizations/:id/analytics`、
+`/api/platform/productions/:id/cinema-plan`、
 `/api/platform/productions/:id/cinema-executions`、`/api/platform/execution-tasks/claim` です。
 ローカルでは `local-user` がOwnerとして自動作成され、
-外部の認証レイヤーは `x-higsgen-user-id` を渡せます。ロールは Owner / Admin / Producer /
+本番では検証済みOIDC Bearer token、または共有シークレットで保護した信頼済みプロキシ認証を使用します。
+ロールは Owner / Admin / Producer /
 Director / Editor / Reviewer / Viewer の7段階です。
+
+### 本番デプロイ
+
+開発時は `HIGSGEN_AUTH_MODE=local`（既定）です。本番の既定は `oidc` で、設定不足のまま起動すると
+安全側に失敗します。ブラウザーUIはファイル配信にも同一認証が必要なため、SSO対応リバースプロキシを
+使う場合は `trusted-proxy`、APIクライアントがBearer tokenを直接送る場合は `oidc` を選びます。
+
+| モード | 必須設定 |
+|--------|----------|
+| `oidc` | `HIGSGEN_OIDC_ISSUER`, `HIGSGEN_OIDC_AUDIENCE`（任意: `HIGSGEN_OIDC_JWKS_URI`, `HIGSGEN_OIDC_USER_CLAIM`） |
+| `trusted-proxy` | `HIGSGEN_PROXY_SHARED_SECRET`。プロキシは外部入力の `x-higsgen-*` を除去してからユーザーIDとシークレットを付与する。状態変更リクエストは `X-HIGSGEN-CSRF: 1` も必須 |
+| worker | `HIGSGEN_SERVICE_TOKEN`（任意: `HIGSGEN_SERVICE_USER_ID`。該当ユーザーへのRBAC付与が必要） |
+
+S3互換ストレージは以下を設定すると有効になります。アップロードはAWS SigV4署名付きPUT URLで行い、
+完了APIがオブジェクトの実在と宣言サイズを確認するまで成果物を利用可能にしません。
+
+```bash
+HIGSGEN_S3_ENDPOINT=https://s3.example.com
+HIGSGEN_S3_REGION=ap-northeast-1
+HIGSGEN_S3_BUCKET=higsgen-media
+HIGSGEN_S3_ACCESS_KEY_ID=...
+HIGSGEN_S3_SECRET_ACCESS_KEY=...
+# AWS S3のvirtual-host形式では false。MinIO等は既定のtrue
+HIGSGEN_S3_FORCE_PATH_STYLE=true
+```
+
+PostgreSQL利用時はOrganization / Workspace / Production / Asset / Job / Executionを
+`higsgen_analytics_*` テーブルへ同一トランザクションで投影します。組織単位の集計は
+`GET /api/platform/organizations/:id/analytics` から取得できます。
+
+CIではNode構文・空白、全テスト、PostgreSQL実接続、FFmpeg、Chromium E2Eを検証します。
+ローカルで同じ検証を行うコマンドは `npm run check`、`npm test`、`npm run test:e2e` です。
 
 ---
 
@@ -258,7 +292,7 @@ scripts/new-project.sh <slug>
 ## ディレクトリ構成
 
 ```
-HigsGenSutudio/
+HigsGenStudioEnterprise/
 ├── README.md / README.en.md / README.fr.md
 ├── CLAUDE.md                        # Claude Code 向けプロジェクト規約
 ├── AGENTS.md                        # Codex CLI 向けプロジェクト規約

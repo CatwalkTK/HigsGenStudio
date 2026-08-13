@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,10 +9,11 @@ import test from 'node:test';
 import { renderExecutionTask } from '../platform/render-executor.mjs';
 
 const execute = promisify(execFile);
-const FFMPEG = '/opt/homebrew/bin/ffmpeg';
-const FFPROBE = '/opt/homebrew/bin/ffprobe';
+const executable = (environmentName, candidates) => process.env[environmentName] || candidates.find(existsSync) || null;
+const FFMPEG = executable('FFMPEG_PATH', ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']);
+const FFPROBE = executable('FFPROBE_PATH', ['/opt/homebrew/bin/ffprobe', '/usr/local/bin/ffprobe', '/usr/bin/ffprobe']);
 
-test('Phase 6 worker normalizes and concatenates verified local clips', { skip: process.platform !== 'darwin' }, async () => {
+test('Phase 6 worker normalizes and concatenates verified local clips', { skip: !FFMPEG || !FFPROBE }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'higsgen-render-'));
   const clipDir = path.join(root, 'projects', 'demo', 'assets', 'clips', 'shots');
   await mkdir(clipDir, { recursive: true });

@@ -1,5 +1,12 @@
+import { assertTrustedProxyCsrf } from './auth.mjs';
+
 const sendJson = (res, status, value) => {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    ...(status === 401 ? { 'WWW-Authenticate': 'Bearer' } : {}),
+  });
   res.end(JSON.stringify(value));
 };
 
@@ -29,10 +36,13 @@ const readJsonBody = (req) => new Promise((resolve, reject) => {
   req.on('error', reject);
 });
 
-export const createPlatformApi = ({ service, importer }) => async (req, res, url) => {
+export const createPlatformApi = ({ service, importer, authenticateRequest }) => async (req, res, url) => {
   const parts = url.pathname.split('/').filter(Boolean).slice(2);
-  const userId = String(req.headers['x-higsgen-user-id'] ?? service.localUserId);
   try {
+    const identity = req.higsgenIdentity ?? await authenticateRequest(req);
+    const userId = identity.userId;
+    req.higsgenIdentity = identity;
+    assertTrustedProxyCsrf(req, identity);
     if (req.method === 'GET' && parts.length === 1 && parts[0] === 'status') {
       return sendJson(res, 200, await service.status(userId));
     }
@@ -49,6 +59,9 @@ export const createPlatformApi = ({ service, importer }) => async (req, res, url
       if (req.method === 'POST' && parts.length === 3) {
         return sendJson(res, 201, { member: await service.addMember(parts[1], await readJsonBody(req), userId) });
       }
+    }
+    if (req.method === 'GET' && parts[0] === 'organizations' && parts[1] && parts[2] === 'analytics' && parts.length === 3) {
+      return sendJson(res, 200, { analytics: await service.organizationAnalytics(parts[1], userId) });
     }
     if (req.method === 'GET' && parts.length === 1 && parts[0] === 'workspaces') {
       const organizationId = url.searchParams.get('organizationId') ?? service.defaultOrganizationId;
@@ -76,6 +89,15 @@ export const createPlatformApi = ({ service, importer }) => async (req, res, url
     }
     if (req.method === 'GET' && parts[0] === 'productions' && parts[1] && parts[2] === 'graph' && parts.length === 3) {
       return sendJson(res, 200, { graph: await service.productionGraph(parts[1], userId) });
+    }
+    if (req.method === 'POST' && parts[0] === 'productions' && parts[1] && parts[2] === 'assets' && parts[3] === 'uploads' && parts.length === 4) {
+      return sendJson(res, 201, await service.createAssetUpload(parts[1], await readJsonBody(req), userId));
+    }
+    if (req.method === 'POST' && parts[0] === 'assets' && parts[1] && parts[2] === 'complete' && parts.length === 3) {
+      return sendJson(res, 200, { asset: await service.completeAssetUpload(parts[1], userId) });
+    }
+    if (req.method === 'GET' && parts[0] === 'assets' && parts[1] && parts[2] === 'download-url' && parts.length === 3) {
+      return sendJson(res, 200, await service.assetDownload(parts[1], userId));
     }
     if (req.method === 'PATCH' && parts[0] === 'productions' && parts[1] && parts[2] === 'cinema' && parts.length === 3) {
       return sendJson(res, 200, { cinema: await service.updateProductionCinema(parts[1], await readJsonBody(req), userId) });

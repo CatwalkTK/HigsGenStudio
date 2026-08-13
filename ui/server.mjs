@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPlatform } from '../platform/index.mjs';
+import { assertTrustedProxyCsrf } from '../platform/auth.mjs';
 import {
   AI_EDIT_ACTIVE_STATUSES,
   aiEditQuoteAuthorized,
@@ -29,7 +30,7 @@ const TEMPLATES_DIR = path.join(ROOT, '.claude', 'skills', 'higsgen', 'templates
 const PUBLIC_DIR = path.join(UI_DIR, 'public');
 const BALANCE_FILE = path.join(ROOT, 'state', 'balance.json');
 const PORT = Number(process.env.PORT ?? 4649);
-const API_VERSION = 9;
+const API_VERSION = 10;
 
 // エンジン定義（Higgsfield MCP の実モデル仕様に基づく。1 生成 = 1 本の動画）
 const ENGINES = {
@@ -70,6 +71,24 @@ const ENGINES = {
 };
 
 const platform = await createPlatform({ root: ROOT, projectsDir: PROJECTS_DIR, engines: ENGINES });
+
+const authenticate = async (req) => {
+  if (!req.higsgenIdentity) req.higsgenIdentity = await platform.authenticateRequest(req);
+  return req.higsgenIdentity;
+};
+
+const authorizeProjectSlug = async (slug, userId, permission = 'production.view') => {
+  const production = await platform.service.findProductionByLegacySlug(slug);
+  if (!production) {
+    const error = new Error('Production Graphへの移行が必要です');
+    error.statusCode = 409;
+    throw error;
+  }
+  const state = await platform.store.read();
+  const organizationId = platform.service.organizationForProduction(state, production.id);
+  platform.service.authorize(state, userId, organizationId, permission);
+  return production;
+};
 
 const resolveAutoEngine = (dialogue) => (dialogue ? 'seedance-2' : 'minimax-h3');
 
@@ -144,8 +163,15 @@ const runningAiEdits = new Map();
 // 実行中の書き出しジョブ（slug → { startedAt }）
 const runningRenders = new Map();
 
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  'Referrer-Policy': 'no-referrer',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+};
+
 const json = (res, code, obj) => {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.writeHead(code, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
 };
 
@@ -167,8 +193,9 @@ const isValidSlug = (slug) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug);
 
 const safeProjectPath = (slug, ...rest) => {
   if (!isValidSlug(slug)) return null;
+  const projectRoot = path.join(PROJECTS_DIR, slug);
   const p = path.join(PROJECTS_DIR, slug, ...rest);
-  return p.startsWith(path.join(PROJECTS_DIR, slug)) ? p : null;
+  return p === projectRoot || p.startsWith(`${projectRoot}${path.sep}`) ? p : null;
 };
 
 const readTextIfExists = async (p) => {
@@ -341,11 +368,14 @@ const projectSummary = async (slug) => {
   };
 };
 
-const listProjects = async () => {
+const listProjects = async (userId) => {
   try {
+    const allowed = new Set((await platform.service.listProductions(platform.service.defaultWorkspaceId, userId))
+      .map((production) => production.legacyProjectSlug)
+      .filter(Boolean));
     const entries = await readdir(PROJECTS_DIR, { withFileTypes: true });
     const slugs = entries
-      .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('_'))
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('_') && allowed.has(e.name))
       .map((e) => e.name)
       .sort();
     return Promise.all(slugs.map(projectSummary));
@@ -354,7 +384,7 @@ const listProjects = async () => {
   }
 };
 
-const projectDetail = async (slug) => {
+const projectDetail = async (slug, userId) => {
   const dir = path.join(PROJECTS_DIR, slug);
   const summary = await projectSummary(slug);
   const artifactNames = ['brief', 'story', 'characters', 'storyboard', 'shotlist', 'ledger'];
@@ -379,10 +409,10 @@ const projectDetail = async (slug) => {
   const edits = (await readJsonIfExists(path.join(dir, 'edits.json'))) ?? { clips: {} };
   const timeline = await ensureTimeline(dir, slug, summary.meta);
   const cinemaConfig = await cinemaConfigFor(dir, summary.meta, timeline);
-  const production = summary.productionId ? await platform.service.productionGraph(summary.productionId, platform.service.localUserId) : null;
-  const cinemaLibrary = production ? await platform.service.workspaceLibrary(production.workspace.id, platform.service.localUserId) : { cast: [], locations: [] };
-  const cinemaPlan = summary.productionId ? await platform.service.cinemaPlan(summary.productionId, platform.service.localUserId) : null;
-  const cinemaExecutions = summary.productionId ? await platform.service.listCinemaExecutions(summary.productionId, platform.service.localUserId) : [];
+  const production = summary.productionId ? await platform.service.productionGraph(summary.productionId, userId) : null;
+  const cinemaLibrary = production ? await platform.service.workspaceLibrary(production.workspace.id, userId) : { cast: [], locations: [] };
+  const cinemaPlan = summary.productionId ? await platform.service.cinemaPlan(summary.productionId, userId) : null;
+  const cinemaExecutions = summary.productionId ? await platform.service.listCinemaExecutions(summary.productionId, userId) : [];
   const aiRequests = (await readJsonIfExists(path.join(dir, '_ui', 'ai-requests.json'))) ?? [];
   return {
     ...summary,
@@ -756,7 +786,7 @@ const workflowPrompt = (slug, target = 'story', feedback = '', executionId = '')
     story: `承認済み brief.md を読み、Phase 1（ストーリー）のみを実行して story.md を完成させてください。キャラクター制作には進まないでください。`,
     characters: `承認済み brief.md、story.md、meta.json を読み、Phase 2（キャラクター設計・シート生成）のみを実行してください。meta.json の characters に指定がある場合は全員を名前・役割・人物像どおりに設計し、1人ずつシートを生成してください。approvals.json の各キャラクターを個別に pending にし、全員の承認前は絵コンテに進まないでください。`,
     storyboard: `承認済み brief.md、story.md、characters.md、cinema.json とキャラクター承認を読み、Phase 3（絵コンテ）のみを実行してください。cinema-production では targetDuration と pacingPlan を厳守してください。meta.json の storyboardMode（text / image / both）を厳守し、Codex CLI に設計を委譲してください。image または both では、全シーンを1枚にまとめた実際の画付き絵コンテ画像 assets/frames/storyboard-sheet.svg（または同名の png/webp/jpg）もCodexに作成させてください。storyboard.md は後工程用の構造化カットデータとして全モードで作成します。approvals.json の storyboard を pending にし、ショットプロンプトや動画生成には進まないでください。`,
-    video: `耐久実行 ${executionId || '（最新）'} の生成workerとして動作してください。HIGSGEN APIの基点は http://localhost:${PORT} です。まず GET /api/platform/cinema-executions/${executionId || '<execution-id>'} でタスクを読み、awaiting-quoteの全生成タスクを各payloadの creditGuard に従ってHiggsfield MCPの get_cost:true / use_unlim:false で実測し、POST /quotesへ記録してください。上限超過でneeds-approvalになったら生成せず終了してください。queuedになったタスクだけをPOST /api/platform/execution-tasks/claimで1件ずつclaimし、payloadのmodel・duration・prompt・Cast・Location参照を使って生成してください。結果をoutputDirectoryへダウンロードして実在確認し、成功・失敗ともledger.mdへ記録した後、PATCH /api/platform/execution-tasks/:idへ jobId と ledgerRecorded:true（成功時はlocalPathとcreditsも）を返してください。render-finalはローカルPhase 6 workerが処理するためclaimしないでください。`,
+    video: `耐久実行 ${executionId || '（最新）'} の生成workerとして動作してください。HIGSGEN APIの基点は http://localhost:${PORT} です。HIGSGEN_SERVICE_TOKEN が設定されている場合は全API呼び出しに Authorization: Bearer $HIGSGEN_SERVICE_TOKEN を付けてください。まず GET /api/platform/cinema-executions/${executionId || '<execution-id>'} でタスクを読み、awaiting-quoteの全生成タスクを各payloadの creditGuard に従ってHiggsfield MCPの get_cost:true / use_unlim:false で実測し、POST /quotesへ記録してください。上限超過でneeds-approvalになったら生成せず終了してください。queuedになったタスクだけをPOST /api/platform/execution-tasks/claimで1件ずつclaimし、payloadのmodel・duration・prompt・Cast・Location参照を使って生成してください。結果をoutputDirectoryへダウンロードして実在確認し、成功・失敗ともledger.mdへ記録した後、PATCH /api/platform/execution-tasks/:idへ jobId と ledgerRecorded:true（成功時はlocalPathとcreditsも）を返してください。render-finalはローカルPhase 6 workerが処理するためclaimしないでください。`,
     auto: `既存成果物と approvals.json を読み、次に必要なフェーズを1つだけ実行してユーザー承認待ちで停止してください。`,
   };
   return `/higsgen projects/${slug} を続行してください。${prompts[target] ?? prompts.auto}${revision}`;
@@ -913,7 +943,7 @@ const applyAiEditResult = async (slug, request) => {
   await writeJson(timelinePath, timeline);
 };
 
-const syncAiEditJob = async (request, status, patch = {}) => {
+const syncAiEditJob = async (request, status, patch = {}, actorUserId = platform.service.localUserId) => {
   if (!request.platformJobId) return;
   const durableStatus = { queued: 'queued', running: 'running', 'needs-approval': 'needs-approval', completed: 'succeeded', cancelled: 'cancelled', failed: 'failed' }[status];
   await platform.service.updateJob(request.platformJobId, {
@@ -924,7 +954,7 @@ const syncAiEditJob = async (request, status, patch = {}) => {
     attempts: request.attempts,
     startedAt: status === 'running' ? request.startedAt : undefined,
     finishedAt: ['completed', 'cancelled', 'failed'].includes(status) ? request.updatedAt : undefined,
-  }, platform.service.localUserId);
+  }, actorUserId);
 };
 
 const startNextAiEditWorker = async (slug) => {
@@ -1115,6 +1145,7 @@ const serveFile = async (res, filePath, rangeHeader) => {
         return res.end();
       }
       res.writeHead(206, {
+        ...SECURITY_HEADERS,
         'Content-Type': contentType,
         'Content-Length': end - start + 1,
         'Content-Range': `bytes ${start}-${end}/${st.size}`,
@@ -1124,6 +1155,7 @@ const serveFile = async (res, filePath, rangeHeader) => {
       return createReadStream(filePath, { start, end }).pipe(res);
     }
     res.writeHead(200, {
+      ...SECURITY_HEADERS,
       'Content-Type': contentType,
       'Content-Length': st.size,
       'Accept-Ranges': 'bytes',
@@ -1136,7 +1168,7 @@ const serveFile = async (res, filePath, rangeHeader) => {
   }
 };
 
-const handleApi = async (req, res, url) => {
+const handleApi = async (req, res, url, userId) => {
   const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
 
   if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -1151,9 +1183,11 @@ const handleApi = async (req, res, url) => {
     return json(res, 200, balance ?? { credits: null, updatedAt: null });
   }
   if (req.method === 'GET' && url.pathname === '/api/projects') {
-    return json(res, 200, { projects: await listProjects() });
+    return json(res, 200, { projects: await listProjects(userId) });
   }
   if (req.method === 'POST' && url.pathname === '/api/projects') {
+    const state = await platform.store.read();
+    platform.service.authorize(state, userId, platform.service.defaultOrganizationId, 'production.create');
     const body = await readBody(req);
     const required = ['title', 'request', 'style', 'engine', 'aspect'];
     const missing = required.filter((k) => !body[k]);
@@ -1211,8 +1245,21 @@ const handleApi = async (req, res, url) => {
     if (!isValidSlug(slug) || !existsSync(path.join(PROJECTS_DIR, slug))) {
       return json(res, 404, { error: 'プロジェクトが見つかりません' });
     }
+    const production = await platform.service.findProductionByLegacySlug(slug);
+    if (!production) return json(res, 409, { error: 'Production Graphへの移行が必要です' });
+    const state = await platform.store.read();
+    const organizationId = platform.service.organizationForProduction(state, production.id);
+    const action = parts[3] ?? '';
+    const permission = req.method === 'GET' ? 'production.view'
+      : action === 'approvals' ? 'approval.review'
+        : ['assets', 'cinema-library'].includes(action) ? 'asset.write'
+          : action === 'ai-requests' && parts[5] === 'authorize' ? 'production.manage'
+            : action === 'ai-requests' && (parts[5] === 'cancel' || req.method === 'PATCH') ? 'job.manage'
+              : ['run', 'cinema-executions', 'ai-requests'].includes(action) ? 'job.create'
+            : 'graph.write';
+    platform.service.authorize(state, userId, organizationId, permission);
     if (req.method === 'GET' && parts.length === 3) {
-      return json(res, 200, { project: await projectDetail(slug), runPrompt: runPrompt(slug) });
+      return json(res, 200, { project: await projectDetail(slug, userId), runPrompt: runPrompt(slug) });
     }
     if (req.method === 'POST' && parts[3] === 'run') {
       const body = await readBody(req);
@@ -1323,20 +1370,20 @@ const handleApi = async (req, res, url) => {
       await writeJson(path.join(dir, 'timeline.json'), updatedTimeline);
       await platform.importLegacyProject(slug);
       const production = await platform.service.findProductionByLegacySlug(slug);
-      const plan = await platform.service.cinemaPlan(production.id, platform.service.localUserId);
+      const plan = await platform.service.cinemaPlan(production.id, userId);
       await writeJson(path.join(dir, 'cinema-plan.json'), plan);
-      const graph = await platform.service.productionGraph(production.id, platform.service.localUserId);
-      const library = await platform.service.workspaceLibrary(graph.workspace.id, platform.service.localUserId);
-      const executions = await platform.service.listCinemaExecutions(production.id, platform.service.localUserId);
+      const graph = await platform.service.productionGraph(production.id, userId);
+      const library = await platform.service.workspaceLibrary(graph.workspace.id, userId);
+      const executions = await platform.service.listCinemaExecutions(production.id, userId);
       return json(res, 200, { ok: true, timeline: updatedTimeline, cinema: { config, plan, library, executions } });
     }
     if (req.method === 'POST' && parts[3] === 'cinema-library') {
       const body = await readBody(req);
       const production = await platform.service.findProductionByLegacySlug(slug);
       if (!production) return json(res, 409, { error: 'Production Graphへの移行が必要です' });
-      const graph = await platform.service.productionGraph(production.id, platform.service.localUserId);
-      const item = await platform.service.createSharedElement(String(body.kind ?? ''), graph.workspace.id, body, platform.service.localUserId);
-      const library = await platform.service.workspaceLibrary(graph.workspace.id, platform.service.localUserId);
+      const graph = await platform.service.productionGraph(production.id, userId);
+      const item = await platform.service.createSharedElement(String(body.kind ?? ''), graph.workspace.id, body, userId);
+      const library = await platform.service.workspaceLibrary(graph.workspace.id, userId);
       return json(res, 201, { ok: true, item, library });
     }
     if (req.method === 'POST' && parts[3] === 'cinema-executions' && parts.length === 4) {
@@ -1346,7 +1393,7 @@ const handleApi = async (req, res, url) => {
         await platform.importLegacyProject(slug);
         const production = await platform.service.findProductionByLegacySlug(slug);
         if (!production) return json(res, 409, { error: 'Production Graphへの移行が必要です' });
-        const execution = await platform.service.createCinemaExecution(production.id, body, platform.service.localUserId);
+        const execution = await platform.service.createCinemaExecution(production.id, body, userId);
         const worker = await startHeadlessRun(slug, 'video', '', execution.id);
         return json(res, 201, { ok: true, execution, worker });
       } catch (error) {
@@ -1357,7 +1404,7 @@ const handleApi = async (req, res, url) => {
       try {
         const body = await readBody(req);
         if (runningJobs.has(slug) || runningAiEdits.has(slug)) return json(res, 409, { error: 'AI workerの終了を待ってから超過承認を再実行してください' });
-        const execution = await platform.service.authorizeCinemaExecution(parts[4], body, platform.service.localUserId);
+        const execution = await platform.service.authorizeCinemaExecution(parts[4], body, userId);
         const worker = await startHeadlessRun(slug, 'video', '', execution.id);
         return json(res, 200, { ok: true, execution, worker });
       } catch (error) {
@@ -1366,7 +1413,7 @@ const handleApi = async (req, res, url) => {
     }
     if (req.method === 'POST' && parts[3] === 'cinema-executions' && parts[4] && parts[5] === 'cancel') {
       try {
-        const execution = await platform.service.cancelCinemaExecution(parts[4], platform.service.localUserId);
+        const execution = await platform.service.cancelCinemaExecution(parts[4], userId);
         const active = runningJobs.get(slug);
         if (active?.target === 'video') active.proc.kill('SIGTERM');
         return json(res, 200, { ok: true, execution });
@@ -1406,6 +1453,7 @@ const handleApi = async (req, res, url) => {
         attempts: 0,
         result: null,
         error: null,
+        createdBy: userId,
         createdAt: now,
         updatedAt: now,
       };
@@ -1415,7 +1463,7 @@ const handleApi = async (req, res, url) => {
         target: request.type,
         status: 'queued',
         payload: { requestId: request.id, sceneId: request.sceneId, instruction: request.instruction, resultKind: request.resultKind },
-      }, platform.service.localUserId);
+      }, userId);
       request.platformJobId = durableJob.id;
       const requests = await readAiRequests(slug);
       requests.unshift(request);
@@ -1441,13 +1489,13 @@ const handleApi = async (req, res, url) => {
       requests[index] = {
         ...current,
         status: 'queued',
-        overageApprovedBy: platform.service.localUserId,
+        overageApprovedBy: userId,
         overageApprovedAt: new Date().toISOString(),
         overageApprovedCredits: current.quote.credits,
         updatedAt: new Date().toISOString(),
       };
       await writeAiRequests(slug, requests);
-      await syncAiEditJob(requests[index], 'queued');
+      await syncAiEditJob(requests[index], 'queued', {}, userId);
       const worker = await startNextAiEditWorker(slug);
       return json(res, 200, { ok: true, request: requests[index], worker });
     }
@@ -1461,7 +1509,7 @@ const handleApi = async (req, res, url) => {
       assertAiEditTransition(requests[index].status, 'cancelled');
       requests[index] = { ...requests[index], status: 'cancelled', updatedAt: new Date().toISOString() };
       await writeAiRequests(slug, requests);
-      await syncAiEditJob(requests[index], 'cancelled');
+      await syncAiEditJob(requests[index], 'cancelled', {}, userId);
       const active = runningAiEdits.get(slug);
       if (active?.requestId === requests[index].id) active.proc.kill('SIGTERM');
       return json(res, 200, { ok: true, request: requests[index] });
@@ -1518,7 +1566,7 @@ const handleApi = async (req, res, url) => {
       }
       requests[index] = candidate;
       await writeAiRequests(slug, requests);
-      await syncAiEditJob(candidate, status, { error: candidate.error, result: candidate.result });
+      await syncAiEditJob(candidate, status, { error: candidate.error, result: candidate.result }, userId);
       return json(res, 200, { ok: true, request: candidate });
     }
     // 承認/差し戻し（type: stage | character | storyboard）。パイプラインは approvals.json を読んで再生成を判断する
@@ -1638,30 +1686,40 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://localhost:${PORT}`);
 
-    if (url.pathname.startsWith('/api/platform/')) return await platform.handleApi(req, res, url);
-    if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
+    if (req.method === 'GET' && url.pathname === '/api/health') return await handleApi(req, res, url, null);
+    if (url.pathname.startsWith('/api/platform/')) {
+      await authenticate(req);
+      return await platform.handleApi(req, res, url);
+    }
+    if (url.pathname.startsWith('/api/')) {
+      const identity = await authenticate(req);
+      assertTrustedProxyCsrf(req, identity);
+      return await handleApi(req, res, url, identity.userId);
+    }
 
     // プロジェクト内ファイル配信: /files/<slug>/<relative path>
     if (url.pathname.startsWith('/files/')) {
+      const identity = await authenticate(req);
       const [, , slug, ...rest] = url.pathname.split('/').map(decodeURIComponent);
       const p = rest.length > 0 ? safeProjectPath(slug, ...rest) : null;
       if (!p) {
         res.writeHead(400);
         return res.end('bad path');
       }
+      await authorizeProjectSlug(slug, identity.userId, 'production.view');
       return await serveFile(res, p, req.headers.range);
     }
 
     // 静的ファイル
     const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const staticPath = path.join(PUBLIC_DIR, path.normalize(rel));
-    if (!staticPath.startsWith(PUBLIC_DIR)) {
+    if (staticPath !== PUBLIC_DIR && !staticPath.startsWith(`${PUBLIC_DIR}${path.sep}`)) {
       res.writeHead(400);
       return res.end('bad path');
     }
     return await serveFile(res, staticPath, req.headers.range);
   } catch (err) {
-    json(res, 500, { error: String(err?.message ?? err) });
+    json(res, Number(err?.statusCode ?? 500), { error: String(err?.message ?? err) });
   }
 });
 

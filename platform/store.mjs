@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { ANALYTICS_SCHEMA_SQL, syncAnalyticsProjections } from './analytics.mjs';
 import { emptyState, normalizeState, now } from './state.mjs';
 
 export class JsonPlatformStore {
@@ -70,6 +71,7 @@ export class PostgresPlatformStore {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
+    await this.pool.query(ANALYTICS_SCHEMA_SQL);
     const initial = emptyState();
     await this.pool.query(
       `INSERT INTO higsgen_platform_state (singleton, version, revision, document)
@@ -99,6 +101,7 @@ export class PostgresPlatformStore {
          WHERE singleton = TRUE`,
         [state.version, state.revision, JSON.stringify(state)],
       );
+      await syncAnalyticsProjections(client, state);
       await client.query('COMMIT');
       return value;
     } catch (error) {

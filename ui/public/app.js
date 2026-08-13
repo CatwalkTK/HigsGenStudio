@@ -16,7 +16,7 @@ const state = {
 };
 
 const api = async (url, options = {}) => {
-  const response = await fetch(url, { headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) }, ...options });
+  const response = await fetch(url, { headers: { 'Content-Type': 'application/json', 'X-HIGSGEN-CSRF': '1', ...(options.headers ?? {}) }, ...options });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;
@@ -211,7 +211,7 @@ const pickAssetFiles = (kind) => {
       try {
         const response = await fetch(`/api/projects/${state.project.slug}/assets?kind=${encodeURIComponent(kind)}`, {
           method: 'POST',
-          headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
+          headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), 'X-HIGSGEN-CSRF': '1' },
           body: file,
         });
         const result = await response.json().catch(() => ({}));
@@ -1166,7 +1166,7 @@ const loadProjects = async () => {
   } catch {
     throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
   }
-  if (health.apiVersion !== 9) throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
+  if (health.apiVersion !== 10) throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
   const [projects, engines, balance] = await Promise.all([api('/api/projects'), api('/api/engines'), api('/api/balance')]);
   state.projects = projects.projects; state.engines = engines.engines; state.cinemaCapabilities = engines.cinema ?? {}; state.balance = balance;
   const select = $('#project-select'); select.innerHTML = `<option value="">プロジェクトを選択</option>${state.projects.map((project) => `<option value="${project.slug}">${esc(project.meta?.title || project.slug)}</option>`).join('')}`;

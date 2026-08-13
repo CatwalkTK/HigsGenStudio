@@ -54,7 +54,7 @@ The first PostgreSQL implementation keeps the versioned document as JSONB. This 
 
 - Existing projects continue to work and can be exported without a database.
 - Server restarts preserve job, graph, membership, and approval records.
-- Authentication is intentionally not invented in Phase 0: callers identify a user through `x-higsgen-user-id`; local mode bootstraps an owner. SSO/SCIM belongs to the enterprise identity phase.
+- Phase 0 initially deferred authentication. ADR-0005 replaces the raw identity-header contract with verified OIDC, trusted-proxy authentication, and service tokens; local mode still bootstraps an owner for development.
 - PostgreSQL requires installing the optional `pg` package and applying `db/migrations/001_platform_state.sql`.
 - Object bytes remain in project storage in Phase 0; assets receive graph records and storage keys so an S3-compatible byte store can replace the local provider later.
 
@@ -63,5 +63,5 @@ The first PostgreSQL implementation keeps the versioned document as JSONB. This 
 1. [x] Add the store boundary and Production Graph domain service.
 2. [x] Add RBAC, durable jobs, model adapters, and legacy import.
 3. [x] Expose `/api/platform/*` without changing existing API contracts.
-4. [ ] Add S3-compatible object bytes and signed uploads.
-5. [ ] Add normalized analytics projections after production query patterns are known.
+4. [x] Add S3-compatible object bytes and signed uploads (ADR-0005).
+5. [x] Add normalized analytics projections (ADR-0005).
