@@ -123,7 +123,7 @@ shotlist.md の master_prompt / refs / params をそのまま 1 回の `generate
 ```
 generate_video({
   params: {
-    model: "seedance_2_0" | "seedance_2_5",     // brief のエンジン
+    model: "seedance_2_0" | "seedance_2_5" | "minimax_h3", // brief のエンジン
     prompt: <master_prompt 全文>,
     duration: 15 | 30,                           // エンジンで固定
     aspect_ratio: <brief の値>,
@@ -161,16 +161,42 @@ generate_video({
 
 ---
 
-## 拡張モード（参考: カット別生成）
+## Cinema Production Mode（ショット別生成）
 
-Seedance 以外のエンジンや 30 秒超の作品を作る場合のみ、旧方式（カットごとに
-開始フレーム画像 → image-to-video → ffmpeg 結合）を使う:
+`cinema.json.mode == "cinema-production"` の場合は `cinema-plan.json` を実行契約とする。
+目標尺は15〜60秒、納品キャンバスは1080pまたは4K。元モデルの解像度が低いショットは
+Phase 6で納品キャンバスへ正規化する（ネイティブ4K生成を意味しない）。
 
-1. `generate_image_batch`（medias にキャラシート）→ `jobs_wait`（最大 12 job、
-   `all_terminal: false` の間は `poll_after_seconds` 待って再呼び出し）→
-   全件終了後 `show_generation_by_ids` を **1 回だけ**呼ぶ
-2. 承認フレームの job_id を `start_image` にして `generate_video_batch` → 同上
-3. Phase 6 で ffmpeg 結合
+1. 各ショットの `resolvedAdapterId`、Camera Directive、Cast/Location参照、segmentCountを確認する。
+2. **全ショット/全セグメントを本番同一パラメータ + `get_cost: true` で見積り、合計に対して
+   クレジットガードを1回判定する。** 見積り未取得のショットが1件でもあれば生成しない。
+3. キャラシートを `image_references`、Location/開始フレームを適切なmedia roleで渡して計画順に生成する。
+4. 各成功・失敗を直ちに台帳へ記録し、`assets/clips/shots/<order>-<shotId>-<segment>.mp4` に保存する。
+5. 全テイクを実際に確認し、Camera Grammar・180度軸・Cast/Location連続性をQCしてからPhase 6へ進む。
+
+### Studio耐久実行workerプロトコル
+
+Studioの「実測見積りを開始」から起動された場合は、直接一括生成せず次のAPI契約に従う。
+API基点は通常 `http://localhost:4649`。
+
+1. `GET /api/platform/cinema-executions/:executionId` でplan snapshotと全taskを取得する。
+2. `awaiting-quote` の生成taskを本番同一payloadで `get_cost: true` / `use_unlim: false` にし、
+   `POST /api/platform/cinema-executions/:executionId/quotes` へ
+   `{"quotes":[{"taskId":"...","credits":0,"live":true,"provider":"higgsfield-mcp"}]}` を返す。
+3. 全quote後に `needs-approval` なら終了する。ユーザーが画面で超過承認するまで生成しない。
+4. `queued` なら `POST /api/platform/execution-tasks/claim` に
+   `{"productionId":"...","type":"generate-shot","workerId":"claude-higgsfield"}` を送り、
+   返った1件だけを生成する。singleの場合のtypeは `generate-master`。
+5. 成功・失敗とも先に `ledger.md` と `ledger.json` へ記録する。成功動画はtaskの
+   `outputDirectory` 配下へダウンロードして実在確認する。
+6. `PATCH /api/platform/execution-tasks/:taskId` へ完了を返す。成功例:
+   `{"status":"succeeded","result":{"jobId":"...","ledgerRecorded":true,"localPath":"projects/.../clip.mp4","credits":60}}`。
+   失敗も `jobId` と `ledgerRecorded:true` をresultへ含め、`status:"failed"` とerrorを返す。
+7. claimできる生成taskがなくなるまで4〜6を繰り返す。`render-final` はclaimしない。
+   全生成成功後、Studio内蔵のPhase 6 workerが自動で正規化・連結・出力検証する。
+
+サーバー再起動で`running` taskは`queued`へ戻る。workerは同じjobを二重投入しないよう、
+claim後に既存ledger/job_idを確認してから再開する。
 
 ## エラー時
 

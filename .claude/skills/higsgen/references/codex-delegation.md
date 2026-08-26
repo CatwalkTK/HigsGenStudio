@@ -31,7 +31,8 @@ codex exec \
 - `--sandbox workspace-write`: プロジェクトフォルダ内のみ書き込み許可
 - タイムアウトは 10 分（Bash timeout 600000）を目安に設定する
 
-3. 実行後、期待する出力ファイル（`characters.md` / `storyboard.md`）が
+3. 実行後、期待する出力ファイル（`characters.md` / `storyboard.md`、絵コンテ形式が
+   `image` / `both` なら `assets/frames/storyboard-sheet.svg` または同名の png/webp/jpg）が
    **実際に書かれたか確認**する。Codex は会話出力だけしてファイルを書かないことが
    あるため、ファイルがなければ stdout から内容を回収して Claude が保存する。
 4. **担当の記録（必須）**: 完了後、`ledger.json` に `kind: "design"` のレコードを追記し、
@@ -50,6 +51,9 @@ Codex の出力は鵜呑みにしない。以下を Claude が確認し、不合
   ストーリー上の役割・関係性と矛盾していないか。
 - **storyboard.md**: phases.md の Phase 3 レビュー基準（尺・必須項目・つながり・
   1 カット 3〜10 秒）を満たすか。
+- **絵コンテ画像**（`image` / `both`）: 1枚の中に全Cutが番号順で存在し、各パネルに
+  背景・人物・構図・動きが実際に描かれているか。文字だけのカード、欠落したCut、
+  キャラシートと矛盾する外見は不合格とする。
 
 ## 失敗パターンと対処
 

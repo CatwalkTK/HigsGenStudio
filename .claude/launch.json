@@ -3,9 +3,15 @@
   "configurations": [
     {
       "name": "higsgen-ui",
+      "url": "http://localhost:4649",
+      "port": 4649
+    },
+    {
+      "name": "higsgen-ui-standalone",
       "runtimeExecutable": "node",
       "runtimeArgs": ["ui/server.mjs"],
-      "port": 4649
+      "port": 4649,
+      "autoPort": true
     }
   ]
 }

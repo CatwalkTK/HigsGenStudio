@@ -1,4 +1,4 @@
-# 🎬 HIGSGEN Studio
+# 🎬 HIGSGEN Studio Enterprise
 
 [日本語](README.md) · [English](README.en.md) · **Français**
 
@@ -14,14 +14,6 @@ Brief → Récit → Conception du personnage → Storyboard → Prompts → Gé
         ↓
 Un court métrage de 30 secondes (même visage et même tenue dans tous les plans, dialogues parlés)
 ```
-
-![HIGSGEN Cinema Studio — montage du projet voyage à Okinawa](docs/screenshot-studio.png)
-
-> **L'exemple ci-dessus, réellement produit.** Bibliothèque de médias à gauche, aperçu 16:9 au
-> centre, panneaux Inspector / Cinema / AI Director / Review à droite. La timeline en bas aligne
-> 6 scènes sur 28,3 secondes, avec **V1 (vidéo), A1 (dialogues) et A2 (musique et bruitages)**
-> scène par scène. Chaque clip affiche son nom, sa durée et son modèle de génération
-> (seedance-2.5), et le solde de crédits reste visible dans l'en-tête.
 
 ---
 
@@ -41,18 +33,6 @@ Un court métrage de 30 secondes (même visage et même tenue dans tous les plan
 
 ---
 
-## 🏢 Édition Entreprise
-
-En plus de tout ce qui précède, l'édition Entreprise embarque des **fonctionnalités de niveau Cinema Studio 4 et au-delà** :
-
-- **Contrôle caméra** : pilotage précis des mouvements de caméra plan par plan
-- **Synchronisation labiale (lip sync)** : mouvements de bouche synchronisés avec les dialogues
-- Ainsi que d'autres fonctions de mise en scène de niveau Cinema Studio 4 et supérieur
-
-Intéressé par l'édition Entreprise ? Contactez-nous via **[https://branbit.jp](https://branbit.jp)**.
-
----
-
 ## Répartition des rôles
 
 | Rôle | Responsable | Missions |
@@ -60,6 +40,20 @@ Intéressé par l'édition Entreprise ? Contactez-nous via **[https://branbit.jp
 | Réalisation, scénario, direction d'animation | **Claude Code** | Brief, récit, prompts de génération, orchestration et vérification |
 | Character designer, storyboardeur | **Codex CLI** | Documents de conception des personnages, storyboards (découpage) |
 | Moteur de génération | **Higgsfield MCP** | Feuilles de personnage, clips vidéo, musique et narration |
+
+Le flux s'inspire de la production multi-agents du service d'animation par IA **OiiOii**.
+OiiOii se limite à l'animé ; HIGSGEN couvre aussi la prise de vue réelle et la 3D.
+
+| Agent OiiOii | Responsable HIGSGEN |
+|--------------|---------------------|
+| 🎨 Directeur artistique | Claude (phase 0 — brief et style) |
+| 📝 Scénariste | Claude (phase 1 — récit) |
+| 🧑‍🎨 Character designer | Conception Codex → feuille de personnage Higgsfield (phase 2) |
+| 🎬 Constructeur de scènes (storyboard) | Codex (phase 3) |
+| 🎥 Animateur | Prompts Claude → génération Higgsfield (phases 4-5) |
+| 🎵 Ingénieur du son | Génération audio Higgsfield (phase 5) |
+| ✂️ Monteur | Claude + ffmpeg / interface timeline (phase 6) |
+| Gestion des ressources du personnage | Bloc de description canonique + référence à la feuille de personnage |
 
 ---
 
@@ -106,37 +100,29 @@ Une disposition de montage non linéaire façon Final Cut.
 └────────────────────────────────────────────────────────┘
 ```
 
-### À gauche — Bibliothèque
-Parcourez les vidéos finales, les clips, les feuilles de personnage, les images, l'audio et tous
-les documents. Un clic affiche l'élément en prévisualisation.
+### Espace Réalisateur
+Un parcours centré sur la validation : brief, récit, personnages, storyboard, génération et livraison.
+Les personnages et le storyboard sont comparés et validés dans leur contexte.
 
-### Au centre — Prévisualisation
-Lecteur vidéo, visionneuse d'images, rendu Markdown et entrées d'historique avec le prompt intégral.
+### Espace Montage
+- **Gauche** : médias, scènes, personnages et historique avec prompts complets
+- **Centre** : moniteur, zones de sécurité, grille, transport et timecode
+- **Droite** : `Inspector / AI Director / Review`
+- **Bas** : Magnetic Timeline native aux scènes (V1 / A1 / A2) et barre de commande IA
 
-### À droite — Activité de l'IA
-- **État courant** (indicateur d'activité pendant l'exécution, ou phase en attente de validation)
-- **Graphe du flux** : terminé = coche verte, en attente de validation = pulsation ambre,
-  en cours = pulsation bleue avec connecteur animé
-- **Portes de validation** : valider ou renvoyer personnages et storyboard avec un commentaire
-- **Lancement du pipeline** : estimation du coût, copie de la consigne, exécution headless, journal
-- **Historique de l'IA** : responsable (Claude 🧠 / Codex 🤖 / Higgsfield ⚡), crédits consommés,
-  clic pour afficher le prompt intégral
-
-### En bas — Timeline (avec montage)
-Construite à partir du découpage du storyboard. Cliquer sur un clip déplace la lecture sur ce plan,
-et le plan en cours de lecture est mis en évidence.
+Le storyboard devient un `timeline.json v2` non destructif ; l'ancien `edits.json` est importé au premier chargement.
 
 | Fonction | Description |
 |----------|-------------|
-| **Vitesse** | Retiming de 0,5x à 2x (vidéo et audio ensemble) |
-| **Recadrage** | Rognage en pourcentage sur chaque bord, remis à l'échelle d'origine |
-| **Rognage temporel** | Ajustement des points IN/OUT par pas de 0,1 seconde |
-| **Sourdine** | Coupure du son clip par clip |
-| **Séparer l'audio** | Extraction de la piste audio du programme en MP3 |
-| **Export** | Application du montage par ffmpeg vers `out/<slug>_edit.mp4` |
+| **Durée de scène** | Poignées ou valeur, ripple/roll, verrouillage de la durée totale, stratégie interpolation/extension IA/régénération |
+| **Outils** | Select, Ripple, Roll, Blade, Slip, magnétisme, marqueurs et Undo/Redo |
+| **Transform** | Position, échelle, rotation, opacité et recadrage sur quatre côtés |
+| **Audio** | Forme d'onde, volume, panoramique, fondus, sourdine, séparation et demande de stems IA |
+| **Montage IA** | Extension/régénération de scène, contrôle de continuité, reframe et régénération des dialogues |
+| **Export** | Transform, recadrage, retiming et audio appliqués par ffmpeg vers `out/<slug>_edit.mp4` |
 
-Les modifications sont enregistrées dans `edits.json` (une EDL) ; les clips affichent des badges
-(✂ ⏩1.5x 🔇) ainsi que la durée obtenue (`5s→3.3s`).
+Les demandes IA sont enregistrées dans `_ui/ai-requests.json` et exécutées par un agent HIGSGEN connecté au MCP,
+sous contrôle des validations et des crédits.
 
 ---
 
@@ -170,39 +156,42 @@ Phase 6  Montage (timeline / ffmpeg)  → out/           mixage audio, ajustemen
 
 ### Prérequis
 
-- **Docker / Docker Compose** — environnement d'exécution recommandé
-- **Clé API Anthropic** — utilisée par Claude Code dans le conteneur pour exécuter le pipeline
+- **Node.js 18+** — serveur de l'interface (aucune dépendance externe)
+- **Claude Code** — exécute le pipeline
 - **Higgsfield MCP** — connecté à Claude Code (crédits nécessaires)
-- **Clé API HIGSGEN** — secret d'au moins 16 caractères protégeant l'API Studio et les ressources des projets
+- **Codex CLI** (`codex`) — facultatif ; Claude prend le relais s'il est indisponible
+- **ffmpeg / ffprobe** — montage timeline, export et séparation audio
 
-### Démarrage avec Docker (recommandé)
-
-```bash
-git clone https://github.com/CatwalkTK/HigsGenStudio.git
-cd HigsGenStudio
-cp .env.example .env
-# Définissez HIGSGEN_API_KEY et ANTHROPIC_API_KEY dans .env
-docker compose up --build -d
-```
-
-Ouvrez http://localhost:4649 et connectez-vous avec la `HIGSGEN_API_KEY` du fichier `.env`.
-Claude Code, ffmpeg et ffprobe sont inclus dans l'image. `projects/` et `state/` persistent sur l'hôte ;
-la configuration Higgsfield MCP est importée en lecture seule depuis `~/.claude` par défaut.
-
-### Démarrage direct avec Node.js
-
-Installez Node.js 18+, Claude Code, ffmpeg et ffprobe, puis lancez :
+### Démarrage
 
 ```bash
-export HIGSGEN_API_KEY='un-secret-aleatoire-de-16-caracteres-minimum'
-export ANTHROPIC_API_KEY='sk-ant-...'
+git clone https://github.com/CatwalkTK/HigsGenStudioEnterprise.git
+cd HigsGenStudioEnterprise
 node ui/server.mjs        # → http://localhost:4649
 ```
 
-Les clients externes peuvent aussi appeler `/api/*` avec
-`Authorization: Bearer <HIGSGEN_API_KEY>`. Le navigateur échange la clé contre un cookie de session
-HttpOnly et SameSite, sans la stocker dans l'URL ni dans `localStorage`. Derrière un reverse proxy
-HTTPS, définissez `HIGSGEN_SECURE_COOKIE=true`.
+### Plan de contrôle Enterprise et déploiement
+
+Le plan de contrôle conserve Organization → Workspace → Production → Sequence → Scene → Shot → Take,
+ainsi que les assets, validations et tâches durables. Le développement local utilise un état JSON atomique.
+Définissez `DATABASE_URL` pour PostgreSQL et les projections analytiques normalisées `higsgen_analytics_*`.
+
+Le développement utilise `HIGSGEN_AUTH_MODE=local` par défaut. En production, OIDC est le mode par défaut et
+le serveur refuse de démarrer si la configuration est incomplète.
+
+| Mode | Configuration requise |
+|------|------------------------|
+| `oidc` | `HIGSGEN_OIDC_ISSUER`, `HIGSGEN_OIDC_AUDIENCE` ; URI JWKS et claim utilisateur facultatifs |
+| `trusted-proxy` | `HIGSGEN_PROXY_SHARED_SECRET` ; le proxy doit supprimer les en-têtes `x-higsgen-*` entrants avant d'ajouter l'identité vérifiée. Les écritures exigent aussi `X-HIGSGEN-CSRF: 1` |
+| worker | `HIGSGEN_SERVICE_TOKEN` ; l'utilisateur de service doit disposer des droits RBAC nécessaires |
+
+Les uploads signés compatibles S3 utilisent `HIGSGEN_S3_ENDPOINT`, `HIGSGEN_S3_REGION`,
+`HIGSGEN_S3_BUCKET`, `HIGSGEN_S3_ACCESS_KEY_ID` et `HIGSGEN_S3_SECRET_ACCESS_KEY`.
+Un objet n'est disponible qu'après vérification de son existence et de sa taille déclarée.
+
+Les contrôles locaux sont `npm run check`, `npm test` et `npm run test:e2e`. La CI teste également PostgreSQL,
+FFmpeg et Chromium. Les statistiques par organisation sont exposées par
+`GET /api/platform/organizations/:id/analytics`.
 
 ---
 
@@ -210,7 +199,7 @@ HTTPS, définissez `HIGSGEN_SECURE_COOKIE=true`.
 
 ### Option 1 — depuis l'interface (recommandé)
 
-1. Ouvrez http://localhost:4649 et connectez-vous avec la clé API HIGSGEN
+1. Lancez `node ui/server.mjs` et ouvrez http://localhost:4649
 2. Cliquez sur « ＋Nouveau » et renseignez la demande, le moteur, le style et la présence de dialogues
 3. Copiez la consigne affichée dans Claude Code — le pipeline démarre à la phase 1
 4. Lorsque les personnages et le storyboard apparaissent, **validez-les** dans l'interface
@@ -238,7 +227,7 @@ scripts/new-project.sh <slug>
 ## Structure du dépôt
 
 ```
-HigsGenSutudio/
+HigsGenStudioEnterprise/
 ├── README.md / README.en.md / README.fr.md
 ├── CLAUDE.md                        # règles du projet pour Claude Code
 ├── AGENTS.md                        # règles du projet pour Codex CLI
@@ -261,7 +250,8 @@ HigsGenSutudio/
     ├── brief.md story.md characters.md storyboard.md shotlist.md
     ├── ledger.md / ledger.json      # registre de génération (identifiants, crédits, prompts)
     ├── approvals.json               # état des validations (personnages, storyboard)
-    ├── edits.json                   # montage de la timeline (EDL)
+    ├── timeline.json                # timeline de scènes non destructive Studio 2
+    ├── edits.json                   # ancienne EDL, migrée au premier chargement
     ├── meta.json                    # métadonnées pour l'interface
     ├── assets/{characters,frames,clips,audio}/
     └── out/                         # vidéos terminées
