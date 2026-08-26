@@ -6,6 +6,9 @@
 Claude Code + Codex CLI + Higgsfield MCP のマルチエージェント・パイプライン。
 FinalCut 風のビデオ編集 UI と、AI の作業内容を可視化するパネルを備えています。
 
+> [!IMPORTANT]
+> **Higgsfieldを新規契約・登録する場合は、必ず[こちらの専用リンク](https://higgsfield.ai?fpr=takafumi44)からお申し込みください。**
+
 ```
 「20代女性の沖縄一人旅をセリフ入りでビデオ化して」
         ↓
