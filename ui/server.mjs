@@ -1,13 +1,15 @@
 // HIGSGEN UI サーバー（依存パッケージなし / Node 18+）
 // 起動: node ui/server.mjs  → http://localhost:4649
 import { createServer } from 'node:http';
-import { readFile, writeFile, mkdir, readdir, stat, copyFile, rm } from 'node:fs/promises';
+import { readFile, writeFile, appendFile, mkdir, readdir, stat, copyFile, rm } from 'node:fs/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPlatform } from '../platform/index.mjs';
+import { HiggsfieldExecutionWorker } from '../platform/higgsfield-executor.mjs';
+import { HiggsfieldMcpRuntime } from '../platform/higgsfield-mcp.mjs';
 import { assertTrustedProxyCsrf } from '../platform/auth.mjs';
 import {
   AI_EDIT_ACTIVE_STATUSES,
@@ -21,6 +23,22 @@ import {
 } from '../platform/ai-edit.mjs';
 import { cinemaCapabilities, normalizeCinemaConfig, normalizeSceneCinema } from '../platform/cinema.mjs';
 import { renderExecutionTask } from '../platform/render-executor.mjs';
+import { buildMusicVideoPlan, validateMusicVideoPlan } from '../platform/music-video.mjs';
+import {
+  assertCharacterSheetPng,
+  assertStoryboardSheetPng,
+  buildCharacterSheetPrompt,
+  characterSheetCodexInvocation,
+  createCharacterSheetJob,
+  detectMarketingImageType,
+  marketingImageTypesMatch,
+  MARKETING_IMAGE_MAX_BYTES,
+  normalizeMarketingImageUpload,
+  storyboardSheetCodexInvocation,
+} from '../platform/marketing-assets.mjs';
+import { buildMarketingWorkflow, createMarketingCampaign, findMarketingProject, removeMarketingCampaign, startNewMarketingDraft } from '../platform/marketing-studio.mjs';
+import { analyzeTikTokPosts, buildGrowthStrategy, DEMO_TIKTOK_POSTS, parseTikTokCsv } from '../platform/tiktok-growth.mjs';
+import { defaultVoiceConsistency, normalizeVoiceConsistency } from '../platform/voice-consistency.mjs';
 import { normalizeRequestedCharacters } from './project-input.mjs';
 
 const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -29,8 +47,15 @@ const PROJECTS_DIR = path.join(ROOT, 'projects');
 const TEMPLATES_DIR = path.join(ROOT, '.claude', 'skills', 'higsgen', 'templates');
 const PUBLIC_DIR = path.join(UI_DIR, 'public');
 const BALANCE_FILE = path.join(ROOT, 'state', 'balance.json');
+const MARKETING_FILE = process.env.HIGSGEN_MARKETING_FILE
+  ? path.resolve(process.env.HIGSGEN_MARKETING_FILE)
+  : path.join(ROOT, 'state', 'tiktok-marketing.json');
+const MARKETING_ASSETS_DIR = process.env.HIGSGEN_MARKETING_ASSETS_DIR
+  ? path.resolve(process.env.HIGSGEN_MARKETING_ASSETS_DIR)
+  : path.join(ROOT, 'state', 'marketing-assets');
 const PORT = Number(process.env.PORT ?? 4649);
-const API_VERSION = 10;
+const API_VERSION = 22;
+const AUDIO_PYTHON = path.join(ROOT, '.venv', 'bin', 'python');
 
 // エンジン定義（Higgsfield MCP の実モデル仕様に基づく。1 生成 = 1 本の動画）
 const ENGINES = {
@@ -48,7 +73,7 @@ const ENGINES = {
     estCost: 195,
     suggestedLimit: 250,
     nativeAudio: true,
-    label: 'Seedance 2.5 — 30秒 / 720p / omni-reference・ネイティブ音声対応 / 約195cr',
+    label: 'Seedance 2.5 — 30秒 / 最大1080p / omni参照・ネイティブ音声対応 / 約195cr',
   },
   'minimax-h3': {
     model: 'minimax_h3',
@@ -71,6 +96,8 @@ const ENGINES = {
 };
 
 const platform = await createPlatform({ root: ROOT, projectsDir: PROJECTS_DIR, engines: ENGINES });
+const higgsfieldRuntime = new HiggsfieldMcpRuntime({ root: ROOT });
+const higgsfieldWorker = new HiggsfieldExecutionWorker({ root: ROOT, runtime: higgsfieldRuntime, service: platform.service });
 
 const authenticate = async (req) => {
   if (!req.higsgenIdentity) req.higsgenIdentity = await platform.authenticateRequest(req);
@@ -90,7 +117,9 @@ const authorizeProjectSlug = async (slug, userId, permission = 'production.view'
   return production;
 };
 
-const resolveAutoEngine = (dialogue) => (dialogue ? 'seedance-2' : 'minimax-h3');
+const resolveAutoEngine = (dialogue, targetDuration = 15) => Number(targetDuration) > 15
+  ? 'seedance-2.5'
+  : dialogue ? 'seedance-2' : 'minimax-h3';
 
 const STYLE_KEYWORDS = {
   anime: 'anime style, cel shading, clean line art, vibrant colors, cinematic lighting, high detail',
@@ -117,9 +146,16 @@ const STORYBOARD_IMAGE_FILES = [
   'assets/frames/storyboard-sheet.jpeg',
   'assets/frames/storyboard-sheet.svg',
 ];
+const STORYBOARD_START_IMAGE_FILES = [
+  'assets/frames/cut-01.png',
+  'assets/frames/cut-01.webp',
+  'assets/frames/cut-01.jpg',
+  'assets/frames/cut-01.jpeg',
+];
 
 const storyboardModeOf = (meta) => STORYBOARD_MODES.has(meta?.storyboardMode) ? meta.storyboardMode : 'text';
 const storyboardImageOf = (projectDir) => STORYBOARD_IMAGE_FILES.find((relative) => existsSync(path.join(projectDir, relative))) ?? null;
+const storyboardStartImageOf = (projectDir) => STORYBOARD_START_IMAGE_FILES.find((relative) => existsSync(path.join(projectDir, relative))) ?? null;
 const storyboardImageReady = async (projectDir) => {
   const relative = storyboardImageOf(projectDir);
   if (!relative) return false;
@@ -129,6 +165,21 @@ const storyboardImageReady = async (projectDir) => {
   } catch {
     return false;
   }
+};
+const storyboardStartImageReady = async (projectDir) => {
+  const relative = storyboardStartImageOf(projectDir);
+  if (!relative) return false;
+  try {
+    const info = await stat(path.join(projectDir, relative));
+    return info.isFile() && info.size >= 512;
+  } catch {
+    return false;
+  }
+};
+const storyboardArtifactsReady = async (projectDir, meta) => {
+  if (storyboardModeOf(meta) === 'text') return true;
+  if (!await storyboardImageReady(projectDir)) return false;
+  return !meta?.marketingCampaignId || await storyboardStartImageReady(projectDir);
 };
 
 const MIME = {
@@ -148,12 +199,19 @@ const MIME = {
   '.webm': 'video/webm',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
 };
 
 const UPLOAD_KINDS = {
   background: { dir: 'backgrounds', extensions: ['.png', '.jpg', '.jpeg', '.webp'], maxBytes: 50 * 1024 * 1024 },
   prop: { dir: 'props', extensions: ['.png', '.jpg', '.jpeg', '.webp'], maxBytes: 50 * 1024 * 1024 },
   video: { dir: 'videos', extensions: ['.mp4', '.mov', '.m4v', '.webm'], maxBytes: 2 * 1024 * 1024 * 1024 },
+  audio: { dir: 'audio', extensions: ['.mp3', '.wav', '.m4a', '.aac', '.flac'], maxBytes: 500 * 1024 * 1024 },
+  singer: { dir: 'singers', extensions: ['.png', '.jpg', '.jpeg', '.webp'], maxBytes: 50 * 1024 * 1024 },
+  'character-reference': { dir: 'character-references', extensions: ['.png', '.jpg', '.jpeg', '.webp'], maxBytes: 50 * 1024 * 1024 },
+  'voice-reference': { dir: 'voice-references', extensions: ['.mp3', '.wav', '.m4a', '.aac', '.flac'], maxBytes: 100 * 1024 * 1024 },
 };
 
 // 実行中の headless ジョブ（slug → { proc, startedAt }）
@@ -162,6 +220,23 @@ const runningJobs = new Map();
 const runningAiEdits = new Map();
 // 実行中の書き出しジョブ（slug → { startedAt }）
 const runningRenders = new Map();
+// ローカルのボーカル分離（Higgsfieldクレジット消費なし）
+const runningVocalSeparations = new Map();
+const runningMarketingCharacterSheets = new Map();
+let higgsfieldLogin = null;
+
+const startHiggsfieldLogin = () => {
+  if (higgsfieldLogin) return { ok: true, running: true };
+  const logPath = path.join(ROOT, '.higsgen-higgsfield-auth.log');
+  const proc = spawn(higgsfieldRuntime.cliBin, ['auth', 'login'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  const append = (chunk) => appendFile(logPath, chunk).catch(() => {});
+  proc.stdout.on('data', append);
+  proc.stderr.on('data', append);
+  proc.on('close', () => { higgsfieldLogin = null; });
+  proc.on('error', () => { higgsfieldLogin = null; });
+  higgsfieldLogin = { proc, startedAt: new Date().toISOString() };
+  return { ok: true, running: true };
+};
 
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -198,6 +273,14 @@ const safeProjectPath = (slug, ...rest) => {
   return p === projectRoot || p.startsWith(`${projectRoot}${path.sep}`) ? p : null;
 };
 
+const safeMarketingAssetPath = (...rest) => {
+  const root = path.resolve(MARKETING_ASSETS_DIR);
+  const candidate = path.resolve(root, ...rest);
+  return candidate === root || candidate.startsWith(`${root}${path.sep}`) ? candidate : null;
+};
+
+const marketingAssetUrl = (relative) => `/marketing-assets/${String(relative).split('/').map(encodeURIComponent).join('/')}`;
+
 const readTextIfExists = async (p) => {
   try {
     return await readFile(p, 'utf-8');
@@ -217,6 +300,87 @@ const readJsonIfExists = async (p) => {
 };
 
 const writeJson = (p, value) => writeFile(p, `${JSON.stringify(value, null, 2)}\n`, 'utf-8');
+
+const defaultAutomation = () => ({
+  enabled: false,
+  approvalRequired: true,
+  cadence: 7,
+  publishWindow: '19:00–22:00',
+  lastRunAt: null,
+  nextRunAt: null,
+});
+
+const marketingStateFromPosts = (posts, current = {}, { source = 'csv', sourceName = '', platform = 'tiktok', now = new Date() } = {}) => {
+  const analytics = analyzeTikTokPosts(posts);
+  const sourcePlatform = ['tiktok', 'youtube', 'both'].includes(platform) ? platform : 'tiktok';
+  return {
+    version: 1,
+    source,
+    sourceName,
+    demo: source === 'demo',
+    platform: sourcePlatform,
+    importedAt: new Date(now).toISOString(),
+    tiktok: { connected: false, handle: '', ...(current.tiktok ?? {}) },
+    posts,
+    analytics,
+    strategy: buildGrowthStrategy(analytics, posts, { now, platform: sourcePlatform }),
+    products: current.products ?? [],
+    campaigns: current.campaigns ?? [],
+    assets: {
+      productImage: current.assets?.productImage ?? null,
+      avatar: current.assets?.avatar ?? null,
+      characterSheet: current.assets?.characterSheet ?? null,
+    },
+    brandKit: current.brandKit ?? { name: '', colors: ['#25f4ee', '#fe2c55'], tone: 'Clear, useful, human' },
+    automation: { ...defaultAutomation(), ...(current.automation ?? {}) },
+    pipeline: current.pipeline ?? { current: 'analyze', lastIdeaId: null },
+  };
+};
+
+const readMarketingState = async () => {
+  const saved = await readJsonIfExists(MARKETING_FILE);
+  if (saved?.version === 1 && Array.isArray(saved.posts)) return {
+    ...saved,
+    assets: {
+      productImage: saved.assets?.productImage ?? null,
+      avatar: saved.assets?.avatar ?? null,
+      characterSheet: saved.assets?.characterSheet ?? null,
+    },
+  };
+  return marketingStateFromPosts(DEMO_TIKTOK_POSTS, {}, { source: 'demo', sourceName: 'HIGSGENデモデータ' });
+};
+
+const saveMarketingState = async (value) => {
+  await mkdir(path.dirname(MARKETING_FILE), { recursive: true });
+  await writeJson(MARKETING_FILE, value);
+  return value;
+};
+
+const voiceConsistencyPath = (slug) => path.join(PROJECTS_DIR, slug, '_ui', 'voice-consistency.json');
+
+const readVoiceConsistency = async (slug) => {
+  const meta = (await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'meta.json'))) ?? {};
+  const current = await readJsonIfExists(voiceConsistencyPath(slug));
+  return normalizeVoiceConsistency(current ?? defaultVoiceConsistency({ characters: meta.characters }), {
+    characters: meta.characters ?? [],
+  });
+};
+
+const writeVoiceConsistency = async (slug, input) => {
+  const meta = (await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'meta.json'))) ?? {};
+  const normalized = normalizeVoiceConsistency(input, { characters: meta.characters ?? [] });
+  for (const profile of normalized.profiles) {
+    if (!profile.referenceAudioPath) continue;
+    const local = safeProjectPath(slug, ...profile.referenceAudioPath.split('/'));
+    const info = local ? await stat(local).catch(() => null) : null;
+    if (!info?.isFile() || info.size <= 0) throw new Error(`${profile.characterName}の参照音声が見つかりません`);
+  }
+  const file = voiceConsistencyPath(slug);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeJson(file, normalized);
+  await platform.importLegacyProject(slug);
+  return normalized;
+};
 
 const round3 = (value) => Math.round(Number(value) * 1000) / 1000;
 
@@ -308,20 +472,24 @@ const ensureTimeline = async (dir, slug, meta) => {
   return timeline;
 };
 
-const cinemaConfigFor = async (dir, meta, timeline) => normalizeCinemaConfig(
-  (await readJsonIfExists(path.join(dir, 'cinema.json'))) ?? {},
-  {
-    targetDuration: meta?.duration || timeline?.duration || 30,
+const cinemaConfigFor = async (dir, meta, timeline) => {
+  const source = (await readJsonIfExists(path.join(dir, 'cinema.json'))) ?? {};
+  const marketingSingle = Boolean(meta?.marketingCampaignId);
+  return normalizeCinemaConfig(marketingSingle ? { ...source, mode: 'single-generation' } : source, {
+    targetDuration: meta?.targetDuration || meta?.duration || timeline?.duration || 30,
     defaultModelAdapter: meta?.engine || 'auto',
-  },
-);
+    minTargetDuration: meta?.musicVideo === true ? 1 : marketingSingle ? 4 : 15,
+    maxTargetDuration: meta?.musicVideo === true ? 3600 : marketingSingle ? 30 : 60,
+  });
+};
 
 const validateTimeline = (timeline) => {
   if (!timeline || timeline.version !== 2 || !Array.isArray(timeline.scenes) || timeline.scenes.length > 128) return false;
   return timeline.scenes.every((scene) =>
     typeof scene.id === 'string' && Number.isFinite(scene.duration) && scene.duration >= 0.2 && scene.duration <= 120 &&
     Number.isFinite(scene.source?.in) && Number.isFinite(scene.source?.out) && scene.source.out > scene.source.in &&
-    Number.isFinite(scene.transform?.scale ?? 1) && (scene.transform?.scale ?? 1) >= 0.1 && (scene.transform?.scale ?? 1) <= 5,
+    Number.isFinite(scene.transform?.scale ?? 1) && (scene.transform?.scale ?? 1) >= 0.1 && (scene.transform?.scale ?? 1) <= 5 &&
+    ['l', 'r', 't', 'b'].every((key) => Number.isFinite(scene.crop?.[key] ?? 0) && (scene.crop?.[key] ?? 0) >= 0 && (scene.crop?.[key] ?? 0) <= 0.45),
   );
 };
 
@@ -356,15 +524,20 @@ const projectSummary = async (slug) => {
   const finals = await listFiles(path.join(dir, 'out'), ['.mp4']);
   const generation = finals.length > 0 ? 'done' : clips.length > 0 ? 'partial' : 'missing';
   const production = await platform.service.findProductionByLegacySlug(slug);
+  const headlessRun = runningJobs.get(slug);
+  const aiEditRun = runningAiEdits.get(slug);
+  const activeRun = headlessRun ?? aiEditRun;
   return {
     slug,
     productionId: production?.id ?? null,
     meta,
     phases,
     generation,
-    running: runningJobs.has(slug) || runningAiEdits.has(slug),
-    runningTarget: runningJobs.get(slug)?.target ?? (runningAiEdits.has(slug) ? 'ai-edit' : null),
-    runningJobId: runningJobs.get(slug)?.jobId ?? runningAiEdits.get(slug)?.jobId ?? null,
+    running: Boolean(activeRun),
+    runningTarget: headlessRun?.target ?? (aiEditRun ? 'ai-edit' : null),
+    runningJobId: activeRun?.jobId ?? null,
+    runningStartedAt: activeRun?.startedAt ? new Date(activeRun.startedAt).toISOString() : null,
+    separatingVocals: runningVocalSeparations.has(slug),
   };
 };
 
@@ -387,18 +560,22 @@ const listProjects = async (userId) => {
 const projectDetail = async (slug, userId) => {
   const dir = path.join(PROJECTS_DIR, slug);
   const summary = await projectSummary(slug);
+  const meta = summary.meta ?? {};
   const artifactNames = ['brief', 'story', 'characters', 'storyboard', 'shotlist', 'ledger'];
   const artifactEntries = await Promise.all(
     artifactNames.map(async (name) => [name, await readTextIfExists(path.join(dir, `${name}.md`))]),
   );
   const assets = {
     characters: await listFiles(path.join(dir, 'assets', 'characters'), ['.png', '.jpg', '.jpeg', '.webp']),
+    characterReferences: await listFiles(path.join(dir, 'assets', 'character-references'), UPLOAD_KINDS['character-reference'].extensions),
     frames: await listFiles(path.join(dir, 'assets', 'frames'), ['.png', '.jpg', '.jpeg', '.webp', '.svg']),
     clips: await listFiles(path.join(dir, 'assets', 'clips'), ['.mp4']),
     backgrounds: await listFiles(path.join(dir, 'assets', 'backgrounds'), UPLOAD_KINDS.background.extensions),
     props: await listFiles(path.join(dir, 'assets', 'props'), UPLOAD_KINDS.prop.extensions),
+    singers: await listFiles(path.join(dir, 'assets', 'singers'), UPLOAD_KINDS.singer.extensions),
     videos: await listFiles(path.join(dir, 'assets', 'videos'), UPLOAD_KINDS.video.extensions),
-    audio: await listFiles(path.join(dir, 'assets', 'audio'), ['.mp3', '.wav']),
+    audio: await listFiles(path.join(dir, 'assets', 'audio'), UPLOAD_KINDS.audio.extensions),
+    voiceReferences: await listFiles(path.join(dir, 'assets', 'voice-references'), UPLOAD_KINDS['voice-reference'].extensions),
     out: await listFiles(path.join(dir, 'out'), ['.mp4']),
     library: (await readJsonIfExists(path.join(dir, '_ui', 'assets.json'))) ?? [],
   };
@@ -412,8 +589,13 @@ const projectDetail = async (slug, userId) => {
   const production = summary.productionId ? await platform.service.productionGraph(summary.productionId, userId) : null;
   const cinemaLibrary = production ? await platform.service.workspaceLibrary(production.workspace.id, userId) : { cast: [], locations: [] };
   const cinemaPlan = summary.productionId ? await platform.service.cinemaPlan(summary.productionId, userId) : null;
-  const cinemaExecutions = summary.productionId ? await platform.service.listCinemaExecutions(summary.productionId, userId) : [];
+  const allCinemaExecutions = summary.productionId ? await platform.service.listCinemaExecutions(summary.productionId, userId) : [];
+  const cinemaExecutions = meta?.musicVideo === true && meta?.configuredAt
+    ? allCinemaExecutions.filter((execution) => String(execution.createdAt) >= String(meta.configuredAt))
+    : allCinemaExecutions;
+  const musicVideoPlan = await readJsonIfExists(path.join(dir, 'mv-plan.json'));
   const aiRequests = (await readJsonIfExists(path.join(dir, '_ui', 'ai-requests.json'))) ?? [];
+  const voiceConsistency = await readVoiceConsistency(slug);
   return {
     ...summary,
     artifacts: Object.fromEntries(artifactEntries),
@@ -423,36 +605,68 @@ const projectDetail = async (slug, userId) => {
     ledger,
     approvals,
     edits,
+    musicVideoPlan,
     timeline,
     cinema: { config: cinemaConfig, plan: cinemaPlan, library: cinemaLibrary, executions: cinemaExecutions },
     storyboard: {
       mode: storyboardModeOf(summary.meta),
       image: storyboardImageOf(dir),
-      imageReady: await storyboardImageReady(dir),
+      imageReady: await storyboardArtifactsReady(dir, summary.meta),
     },
     aiRequests,
+    voiceConsistency,
     rendering: runningRenders.has(slug),
   };
+};
+
+const marketingApiPayload = async (marketing, userId) => {
+  const projects = await listProjects(userId);
+  const summary = marketing.draftActive ? null : findMarketingProject(marketing, projects);
+  const project = summary ? await projectDetail(summary.slug, userId).catch(() => summary) : null;
+  return { marketing, workflow: buildMarketingWorkflow({ marketing, project }) };
 };
 
 const markdownCell = (value) => String(value ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
 
 const buildBrief = (p) => {
   const engine = ENGINES[p.engine];
+  const musicVideo = p.projectType === 'singing-mv' || p.musicVideo === true;
+  const marketingSingle = Boolean(p.marketingCampaignId) && !musicVideo;
   const cinema = normalizeCinemaConfig({
-    mode: p.productionMode,
+    mode: marketingSingle ? 'single-generation' : p.productionMode,
     targetDuration: p.targetDuration,
     resolution: p.resolution,
     pacing: p.pacing,
     defaultModelAdapter: p.engine,
-  }, { targetDuration: engine.duration });
+  }, {
+    targetDuration: musicVideo ? Number(p.targetDuration || p.musicDuration || engine.duration) : marketingSingle ? Number(p.targetDuration || engine.duration) : engine.duration,
+    minTargetDuration: musicVideo ? 1 : marketingSingle ? 4 : 15,
+    maxTargetDuration: musicVideo ? 3600 : marketingSingle ? engine.duration : 60,
+  });
   const cinemaMode = cinema.mode === 'cinema-production';
-  const cuts = cinemaMode ? cinema.pacingPlan.recommendedShots : Math.round(engine.duration / 5);
+  const cuts = cinemaMode || marketingSingle ? cinema.pacingPlan.recommendedShots : Math.round(engine.duration / 5);
   const requestedCharacters = p.characters ?? [];
   const characterNames = requestedCharacters.length ? requestedCharacters.map((item) => item.name).join('、') : 'ストーリーからAIが提案';
   const characterTable = requestedCharacters.length
-    ? `| 名前 | 役割 | 人物像・外見・関係性 |\n|------|------|----------------------|\n${requestedCharacters.map((item) => `| ${markdownCell(item.name)} | ${markdownCell(item.role || '未指定')} | ${markdownCell(item.description || 'ストーリーに合わせて具体化')} |`).join('\n')}`
+    ? `| 名前 | 役割 | 人物像・外見・関係性 | ベース画像 |\n|------|------|----------------------|------------|\n${requestedCharacters.map((item) => `| ${markdownCell(item.name)} | ${markdownCell(item.role || '未指定')} | ${markdownCell(item.description || 'ストーリーに合わせて具体化')} | ${markdownCell(item.referenceImagePath || 'なし・テキストから生成')} |`).join('\n')}`
     : 'キャラクター指定なし。依頼内容とストーリーから必要な登場人物をAIが提案する。';
+  const musicVideoSection = musicVideo ? `
+## 歌唱MV設定
+
+| 項目 | 値 |
+|------|-----|
+| 作品タイプ | 歌唱MV |
+| マスター音源 | ${markdownCell(p.masterAudioPath || p.masterAudioName || 'アップロード後に確定')} |
+| 歌手写真 | ${markdownCell(p.singerImagePath || p.singerImageName || 'アップロード後に確定')} |
+| 制作範囲 | ${p.mvScope === 'test' ? `テスト区間（${Number(p.mvTestStart || 0)}秒から最大${Number(p.mvTestDuration || 20)}秒）` : 'フル尺'} |
+| 衣装 | ${markdownCell(p.mvCostume || '監督が提案')} |
+| 舞台・ロケーション | ${markdownCell(p.mvStage || '監督が提案')} |
+| 映像イメージ | ${markdownCell(p.mvDirection || p.request)} |
+
+Seedanceの音声参照はリズム・歌唱演技だけに使用する。ボーカルをローカル分離し、30秒以下の
+専用リップシンク区間へ分割する。区間音声を破棄して映像だけを連結し、元のマスター音源を
+0秒から最後に1回だけ合成する。ボーカルステムができるまで課金生成へ進まない。
+` : '';
   return `# 企画ブリーフ — ${p.title}
 
 - **作成日**: ${new Date().toISOString().slice(0, 10)}
@@ -466,10 +680,11 @@ const buildBrief = (p) => {
 
 | 項目 | 値 | 確定/提案 |
 |------|-----|----------|
+| 作品タイプ | ${musicVideo ? '歌唱MV' : 'ストーリー動画'} | 確定 |
 | エンジン | ${engine.label}（model: \`${engine.model}\`） | 確定 |
-${p.engineMode === 'auto' ? `| エンジン選択モード | **おまかせ**（セリフ${p.dialogue ? 'あり → Seedance 2.0' : 'なし → MiniMax H3'} と判定。Phase 1 でストーリー上セリフの有無が変わったら Claude がルールに従い再解決し brief/meta を更新する） | 確定 |\n` : ''}| 生成方式 | ${cinemaMode ? 'Cinema Production（ショット別生成・Phase 6統合）' : 'Single Generation（1回の生成で完成尺を1本）'} | 確定 |
+${p.engineMode === 'auto' ? `| エンジン選択モード | **おまかせ**（${cinema.targetDuration > 15 ? '15秒超 → Seedance 2.5' : `セリフ${p.dialogue ? 'あり → Seedance 2.0' : 'なし → MiniMax H3'}`} と判定。Phase 1 でストーリー上セリフの有無が変わったら Claude がルールに従い再解決し brief/meta を更新する） | 確定 |\n` : ''}| 生成方式 | ${cinemaMode ? 'Cinema Production（ショット別生成・Phase 6統合）' : marketingSingle ? 'Single Generation（設定尺内の全カットを1回で生成）' : 'Single Generation（1回の生成で完成尺を1本）'} | 確定 |
 | セリフ | ${p.dialogue ? 'あり（キャラクターが話す）' : 'なし'} | 確定 |
-| 尺 | ${cinema.targetDuration} 秒${cinemaMode ? '（制作目標）' : '（エンジンにより固定）'} | 確定 |
+| 尺 | ${cinema.targetDuration} 秒${cinemaMode ? '（制作目標）' : marketingSingle ? '（1本の動画内でカット切替）' : '（エンジンにより固定）'} | 確定 |
 | 納品解像度 | ${cinema.resolution === '4k' ? '4K（3840×2160）' : 'Full HD（1920×1080）'}${cinemaMode ? '' : ' ※生成モデルの上限を優先'} | 確定 |
 | Montage Pacing | ${cinema.pacingPlan.label} — ${cinema.pacingPlan.description} | 確定 |
 | スタイル | ${STYLE_LABELS[p.style] ?? p.style} | 確定 |
@@ -486,6 +701,8 @@ ${p.engineMode === 'auto' ? `| エンジン選択モード | **おまかせ**（
 
 ${characterTable}
 
+${musicVideoSection}
+
 ユーザー指定キャラクターは Phase 1〜5 で名前・役割・人物像を維持し、Phase 2 で全員分の
 設計書とキャラクターシートを作成する。追加キャラクターが必要な場合は、役割を明記して提案すること。
 
@@ -499,7 +716,7 @@ ${STYLE_KEYWORDS[p.style] ?? ''}
 
 ## 概算クレジット見積り
 
-Phase 5 実行前に get_cost で実測見積りを取り、ここに記入する。
+Phase 5 実行前に estimate_video_cost で実測見積りを取り、ここに記入する。
 
 | 内訳 | 数量 | 概算 |
 |------|------|------|
@@ -512,12 +729,15 @@ Phase 5 実行前に get_cost で実測見積りを取り、ここに記入す�
 const scaffoldProject = async (slug, briefText, meta) => {
   const dir = path.join(PROJECTS_DIR, slug);
   await mkdir(path.join(dir, 'assets', 'characters'), { recursive: true });
+  await mkdir(path.join(dir, 'assets', 'character-references'), { recursive: true });
   await mkdir(path.join(dir, 'assets', 'frames'), { recursive: true });
   await mkdir(path.join(dir, 'assets', 'clips'), { recursive: true });
   await mkdir(path.join(dir, 'assets', 'backgrounds'), { recursive: true });
   await mkdir(path.join(dir, 'assets', 'props'), { recursive: true });
+  await mkdir(path.join(dir, 'assets', 'singers'), { recursive: true });
   await mkdir(path.join(dir, 'assets', 'videos'), { recursive: true });
   await mkdir(path.join(dir, 'assets', 'audio'), { recursive: true });
+  await mkdir(path.join(dir, 'assets', 'voice-references'), { recursive: true });
   await mkdir(path.join(dir, 'out'), { recursive: true });
   await mkdir(path.join(dir, '_codex'), { recursive: true });
   await mkdir(path.join(dir, '_ui'), { recursive: true });
@@ -544,7 +764,11 @@ const scaffoldProject = async (slug, briefText, meta) => {
     resolution: meta.resolution,
     pacing: meta.pacing,
     defaultModelAdapter: meta.engine,
-  }, { targetDuration: meta.duration }));
+  }, {
+    targetDuration: meta.targetDuration ?? meta.duration,
+    minTargetDuration: meta.musicVideo === true ? 1 : meta.marketingCampaignId && meta.productionMode === 'single-generation' ? 4 : 15,
+    maxTargetDuration: meta.musicVideo === true ? 3600 : meta.marketingCampaignId && meta.productionMode === 'single-generation' ? 30 : 60,
+  }));
 };
 
 // ---- タイムライン編集（ffmpeg） ----
@@ -592,6 +816,64 @@ const receiveUpload = (req, destination, maxBytes) => new Promise((resolve, reje
   });
   req.pipe(output);
 });
+
+const updateMarketingCharacterSheet = async (jobId, patch) => {
+  const marketing = await readMarketingState();
+  if (marketing.assets?.characterSheet?.id !== jobId) return null;
+  marketing.assets.characterSheet = {
+    ...marketing.assets.characterSheet,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  return saveMarketingState(marketing);
+};
+
+const startMarketingCharacterSheet = async (job, avatarPath) => {
+  if (runningMarketingCharacterSheets.size > 0) throw new Error('別のキャラクターシートを生成中です');
+  const outputPath = safeMarketingAssetPath(...job.outputPath.split('/'));
+  if (!outputPath) throw new Error('キャラクターシートの保存先が不正です');
+  await mkdir(path.dirname(outputPath), { recursive: true });
+  const logPath = safeMarketingAssetPath('character-sheets', `${job.id}.log`);
+  await writeFile(logPath, `=== Marketing character sheet ${new Date().toISOString()} ===\n`, 'utf-8');
+  await updateMarketingCharacterSheet(job.id, { status: 'running', error: null });
+  const command = process.env.HIGSGEN_CODEX_BIN || 'codex';
+  const invocation = characterSheetCodexInvocation({ root: ROOT, avatarPath, prompt: job.prompt });
+  const proc = spawn(command, invocation.args, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] });
+  const append = (chunk) => writeFile(logPath, chunk, { flag: 'a' }).catch(() => {});
+  proc.stdin.on('error', (error) => append(`\n=== stdin error: ${error.message} ===\n`));
+  proc.stdin.end(invocation.stdin);
+  proc.stdout.on('data', append);
+  proc.stderr.on('data', append);
+  let finished = false;
+  const finish = async (code, launchError = null) => {
+    if (finished) return;
+    finished = true;
+    try {
+      if (launchError) throw launchError;
+      if (code !== 0) throw new Error(`Codex Image2 worker exited with ${code}`);
+      const bytes = await readFile(outputPath);
+      const dimensions = assertCharacterSheetPng(bytes);
+      await updateMarketingCharacterSheet(job.id, {
+        status: 'ready',
+        outputUrl: marketingAssetUrl(job.outputPath),
+        ...dimensions,
+        error: null,
+        completedAt: new Date().toISOString(),
+      });
+      append(`\n=== ready ${dimensions.width}x${dimensions.height} ===\n`);
+    } catch (error) {
+      await rm(outputPath, { force: true }).catch(() => {});
+      await updateMarketingCharacterSheet(job.id, { status: 'failed', error: error.message });
+      append(`\n=== failed: ${error.message} ===\n`);
+    } finally {
+      runningMarketingCharacterSheets.delete(job.id);
+    }
+  };
+  proc.on('close', (code) => finish(code));
+  proc.on('error', (error) => finish(null, error));
+  runningMarketingCharacterSheets.set(job.id, { proc, startedAt: Date.now() });
+  return { ok: true, jobId: job.id };
+};
 
 const runFfmpeg = (args, logStream) =>
   new Promise((resolve, reject) => {
@@ -656,6 +938,143 @@ const sourceAudioOf = (dir, relative) => {
   const rootPrefix = `${path.resolve(dir)}${path.sep}`;
   if (!resolved.startsWith(rootPrefix) || !AUDIO_EXTENSIONS.has(path.extname(resolved).toLowerCase())) return null;
   return existsSync(resolved) ? resolved : null;
+};
+
+const sourceImageOf = (dir, relative) => {
+  if (typeof relative !== 'string' || !relative) return null;
+  const resolved = path.resolve(dir, relative);
+  const rootPrefix = `${path.resolve(dir)}${path.sep}`;
+  if (!resolved.startsWith(rootPrefix) || !['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(resolved).toLowerCase())) return null;
+  return existsSync(resolved) ? resolved : null;
+};
+
+const localElementImageOf = (element, platformState) => {
+  const assetKeys = (element.referenceAssetIds ?? [])
+    .map((assetId) => platformState.assets.find((asset) => asset.id === assetId)?.storageKey)
+    .filter(Boolean);
+  const storageKeys = [...new Set([...(element.referenceStorageKeys ?? []), ...assetKeys].map(String))];
+  for (const storageKey of storageKeys) {
+    const match = storageKey.match(/^projects\/([a-z0-9]+(?:-[a-z0-9]+)*)\/(.+)$/);
+    if (!match) continue;
+    const source = sourceImageOf(path.join(PROJECTS_DIR, match[1]), match[2]);
+    if (source) return source;
+  }
+  return null;
+};
+
+const remoteElementImageUrlOf = (element) => {
+  const media = element?.metadata?.higgsfieldMedias?.find((item) => /^https:\/\//i.test(String(item?.url ?? '')));
+  return media?.url ? String(media.url) : '';
+};
+
+const materializeCharacterElementReference = async (projectDir, element, platformState) => {
+  const source = localElementImageOf(element, platformState);
+  const safeId = String(element.id).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 100) || 'registered';
+  const remoteUrl = source ? '' : remoteElementImageUrlOf(element);
+  if (!source && !remoteUrl) return '';
+  const remoteCandidate = remoteUrl ? path.extname(new URL(remoteUrl).pathname).toLowerCase() : '';
+  const remoteExtension = ['.png', '.jpg', '.jpeg', '.webp'].includes(remoteCandidate) ? remoteCandidate : '.png';
+  const relative = `assets/character-references/element-${safeId}${source ? path.extname(source).toLowerCase() : remoteExtension}`;
+  const destination = path.join(projectDir, relative);
+  if (source) {
+    if (path.resolve(source) !== path.resolve(destination)) await copyFile(source, destination);
+  } else {
+    const response = await fetch(remoteUrl, { redirect: 'follow' });
+    const contentType = String(response.headers.get('content-type') ?? '').toLowerCase();
+    const declaredSize = Number(response.headers.get('content-length') ?? 0);
+    if (!response.ok || !contentType.startsWith('image/') || declaredSize > 20 * 1024 * 1024) {
+      throw new Error(`${element.name}のHiggsfield Element画像を取得できません`);
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length === 0 || bytes.length > 20 * 1024 * 1024) throw new Error(`${element.name}のHiggsfield Element画像が不正です`);
+    await writeFile(destination, bytes);
+  }
+  return relative;
+};
+
+const startVocalSeparation = async (slug) => {
+  if (runningVocalSeparations.has(slug)) return { ok: false, error: 'already-running' };
+  if (!existsSync(AUDIO_PYTHON)) return { ok: false, error: 'audio-runtime-missing' };
+  const dir = path.join(PROJECTS_DIR, slug);
+  const metaPath = path.join(dir, 'meta.json');
+  const meta = (await readJsonIfExists(metaPath)) ?? {};
+  if (meta.musicVideo !== true) return { ok: false, error: 'not-a-music-video' };
+  const master = sourceAudioOf(dir, meta.masterAudioPath);
+  if (!master) return { ok: false, error: 'master-audio-missing' };
+
+  const outputRoot = path.join(dir, '_ui', 'vocal-separation-output');
+  const logPath = path.join(dir, '_ui', 'vocal-separation.log');
+  const jobId = `demucs-${Date.now().toString(36)}`;
+  const recordLedger = async (result, destination) => {
+    const safeResult = String(result).replaceAll('|', '/').replace(/\s+/g, ' ');
+    const safeDestination = String(destination).replaceAll('|', '/').replace(/\s+/g, ' ');
+    await appendFile(path.join(dir, 'ledger.md'), `\n| ${new Date().toISOString()} | MV-prep | audio-separation | demucs htdemucs | マスター音源から歌唱ボーカルをローカル分離 | ${jobId} | 0 | ${safeResult} | ${safeDestination} |\n`, 'utf8');
+  };
+  await rm(outputRoot, { recursive: true, force: true });
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(logPath, `=== Demucs vocal separation ${new Date().toISOString()} ===\n`, 'utf8');
+  await writeJson(metaPath, { ...meta, musicVideoStatus: 'separating-vocals', vocalSeparationError: null });
+
+  const proc = spawn(AUDIO_PYTHON, ['-m', 'demucs', '--two-stems', 'vocals', '-n', 'htdemucs', '--out', outputRoot, master], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const append = (chunk) => writeFile(logPath, chunk, { flag: 'a' }).catch(() => {});
+  proc.stdout.on('data', append);
+  proc.stderr.on('data', append);
+  let finished = false;
+  const finish = async (code, launchError = null) => {
+    if (finished) return;
+    finished = true;
+    try {
+      const latest = (await readJsonIfExists(metaPath)) ?? meta;
+      if (code !== 0 || launchError) throw new Error(launchError?.message ?? `Demucs exited with ${code}`);
+      const sourceBase = path.basename(master, path.extname(master));
+      const separated = path.join(outputRoot, 'htdemucs', sourceBase, 'vocals.wav');
+      if (!existsSync(separated)) throw new Error('Demucs did not produce vocals.wav');
+      const vocalsRelative = 'assets/audio/vocals.wav';
+      const vocals = path.join(dir, vocalsRelative);
+      await copyFile(separated, vocals);
+      const [masterInfo, vocalInfo] = await Promise.all([ffprobeAudio(master), ffprobeAudio(vocals)]);
+      if (Math.abs(Number(masterInfo.duration) - Number(vocalInfo.duration)) > 0.1) throw new Error('Separated vocal duration does not match the master');
+      const plan = buildMusicVideoPlan({
+        duration: Number(masterInfo.duration),
+        masterAudioPath: latest.masterAudioPath,
+        vocalStemPath: vocalsRelative,
+      });
+      const validation = validateMusicVideoPlan(plan);
+      if (!validation.ok) throw new Error(validation.errors.join(' / '));
+      await writeJson(path.join(dir, 'mv-plan.json'), plan);
+      await writeJson(metaPath, {
+        ...latest,
+        vocalStemPath: vocalsRelative,
+        musicVideoStatus: 'ready-for-story-development',
+        vocalSeparatedAt: new Date().toISOString(),
+        vocalSeparationError: null,
+      });
+      append(`\n=== completed: ${vocalsRelative} ===\n`);
+      await recordLedger('成功', vocalsRelative);
+      await platform.importLegacyProject(slug);
+    } catch (error) {
+      const latest = (await readJsonIfExists(metaPath)) ?? meta;
+      await writeJson(metaPath, {
+        ...latest,
+        vocalStemPath: null,
+        musicVideoStatus: 'vocal-separation-failed',
+        vocalSeparationError: error.message,
+      }).catch(() => {});
+      append(`\n=== failed: ${error.message} ===\n`);
+      await recordLedger(`失敗（${error.message}）`, '_ui/vocal-separation.log').catch(() => {});
+      await platform.importLegacyProject(slug).catch(() => {});
+    } finally {
+      runningVocalSeparations.delete(slug);
+      await rm(outputRoot, { recursive: true, force: true }).catch(() => {});
+    }
+  };
+  proc.on('close', (code) => finish(code));
+  proc.on('error', (error) => finish(null, error));
+  runningVocalSeparations.set(slug, { proc, jobId, startedAt: Date.now(), logPath: '_ui/vocal-separation.log' });
+  return { ok: true, jobId };
 };
 
 // EDL セグメント列を ffmpeg で適用して out/<slug>_edit.mp4 に書き出す（非同期ジョブ）
@@ -777,16 +1196,18 @@ const isValidSegments = (segments) =>
   );
 
 const WORKFLOW_STAGES = ['brief', 'story', 'characters', 'storyboard'];
-const STAGE_FILES = { brief: 'brief.md', story: 'story.md', characters: 'characters.md', storyboard: 'storyboard.md' };
+const ARTIFACT_STAGES = [...WORKFLOW_STAGES, 'shotlist'];
+const STAGE_FILES = { brief: 'brief.md', story: 'story.md', characters: 'characters.md', storyboard: 'storyboard.md', shotlist: 'shotlist.md' };
 
 const workflowPrompt = (slug, target = 'story', feedback = '', executionId = '') => {
   const revision = feedback ? `\nユーザーの差し戻し内容: ${feedback}\nこの内容を必ず反映してください。` : '';
   const prompts = {
     brief: `Phase 0（企画）のみを実行し、brief.md と必要なら meta.json を更新してください。動画生成や後続フェーズには進まないでください。`,
     story: `承認済み brief.md を読み、Phase 1（ストーリー）のみを実行して story.md を完成させてください。キャラクター制作には進まないでください。`,
-    characters: `承認済み brief.md、story.md、meta.json を読み、Phase 2（キャラクター設計・シート生成）のみを実行してください。meta.json の characters に指定がある場合は全員を名前・役割・人物像どおりに設計し、1人ずつシートを生成してください。approvals.json の各キャラクターを個別に pending にし、全員の承認前は絵コンテに進まないでください。`,
-    storyboard: `承認済み brief.md、story.md、characters.md、cinema.json とキャラクター承認を読み、Phase 3（絵コンテ）のみを実行してください。cinema-production では targetDuration と pacingPlan を厳守してください。meta.json の storyboardMode（text / image / both）を厳守し、Codex CLI に設計を委譲してください。image または both では、全シーンを1枚にまとめた実際の画付き絵コンテ画像 assets/frames/storyboard-sheet.svg（または同名の png/webp/jpg）もCodexに作成させてください。storyboard.md は後工程用の構造化カットデータとして全モードで作成します。approvals.json の storyboard を pending にし、ショットプロンプトや動画生成には進まないでください。`,
-    video: `耐久実行 ${executionId || '（最新）'} の生成workerとして動作してください。HIGSGEN APIの基点は http://localhost:${PORT} です。HIGSGEN_SERVICE_TOKEN が設定されている場合は全API呼び出しに Authorization: Bearer $HIGSGEN_SERVICE_TOKEN を付けてください。まず GET /api/platform/cinema-executions/${executionId || '<execution-id>'} でタスクを読み、awaiting-quoteの全生成タスクを各payloadの creditGuard に従ってHiggsfield MCPの get_cost:true / use_unlim:false で実測し、POST /quotesへ記録してください。上限超過でneeds-approvalになったら生成せず終了してください。queuedになったタスクだけをPOST /api/platform/execution-tasks/claimで1件ずつclaimし、payloadのmodel・duration・prompt・Cast・Location参照を使って生成してください。結果をoutputDirectoryへダウンロードして実在確認し、成功・失敗ともledger.mdへ記録した後、PATCH /api/platform/execution-tasks/:idへ jobId と ledgerRecorded:true（成功時はlocalPathとcreditsも）を返してください。render-finalはローカルPhase 6 workerが処理するためclaimしないでください。`,
+    characters: `承認済み brief.md、story.md、meta.json を読み、Phase 2（キャラクター設計・シート生成）のみを実行してください。meta.json の characters に指定がある場合は全員を名前・役割・人物像どおりに設計してください。各characters[].referenceImagePathがある場合は、そのローカルパスをCodex Image2のreferenced_image_pathsへ渡し、該当キャラクター本人の最優先アイデンティティ参照としてeditし、別人の顔・髪・体格を新規発明しないでください。歌唱MVではmeta.jsonのsingerImagePathも歌手本人の必須アイデンティティ参照にし、mvCostumeの衣装を着せます。元写真をSVG化せず、Codex CLI の gpt-image-2 で1人ずつラスタシートをローカル生成してください。シートは必ず16:9横長の均等3パネルとし、左は頭部と顔を意図的に出さない首下〜靴底の正面衣装全身、中央は後頭部〜靴底の背面全身、右は顔・髪・顔周りの装飾を大きく見せる肩上3/4クローズアップの順で固定してください。シームレス中間グレー背景、均一なソフト照明、文字・罫線・ロゴ・追加ポーズなしとし、3パネルで同一人物・同一衣装を維持してください。Higgsfield generate_image は使用禁止です。Phase 5で使うシートだけをmedia_uploadで参照登録してください。approvals.json の各キャラクターを個別に pending にし、全員の承認前は絵コンテに進まないでください。`,
+    storyboard: `承認済み brief.md、story.md、characters.md、cinema.json とキャラクター承認を読み、Phase 3（絵コンテ）のみを実行してください。cinema-production では targetDuration と pacingPlan を厳守してください。meta.json の storyboardMode（text / image / both）を厳守し、Codex CLI に設計を委譲してください。image または both では、Codex CLI の gpt-image-2 で各カットのラスターフレームをローカル生成し、assets/frames/cut-NN.pngとして個別保存したうえで、全シーンを1枚にまとめた実際の画付き絵コンテ assets/frames/storyboard-sheet.png を作成してください。cut-01.pngはPhase 5のstart_imageに使うため削除禁止です。SVG・ベクター人物・Higgsfield generate_image は使用禁止です。storyboard.md は後工程用の構造化カットデータとして全モードで作成します。approvals.json の storyboard を pending にし、ショットプロンプトや動画生成には進まないでください。`,
+    shotlist: `承認済み storyboard.md、characters.md、brief.md、cinema.json、timeline.json を読み、Phase 4（ショットプロンプト）のみを実行してください。shotlist.md を完成させ、cinema-production では cinema-plan.json も更新してください。さらに timeline.json の各 scenes[].prompt に、対応する絵コンテのシーン、カメラ、芝居、背景・照明、セリフ・SE、スタイルを省略せず反映したショット別生成プロンプトを保存してください。カット数・順序・秒数・登場人物・商品・CTAを変更せず、動画生成や見積りには進まないでください。`,
+    video: `耐久実行 ${executionId || '（最新）'} の動画生成workerとして動作してください。Higgsfieldの生成物は動画だけとし、generate_imageや個別音声生成は使用禁止です。歌唱MVの場合、Seedanceのaudio_referencesはリズム・演技参照に限定し、リップシンク済みと判定してはいけません。ローカル分離したボーカルステムとmv-plan.jsonを使い、30秒以下の各区間を専用動画リップシンクで処理してください。区間動画の音声は全破棄し、render-finalのmasterAudioPathで元の完成音源を0秒から1回だけ合成します。mv-planまたはボーカルステムがなければ課金生成を開始しないでください。HIGSGEN APIの基点は http://localhost:${PORT} です。HIGSGEN_SERVICE_TOKEN が設定されている場合は全API呼び出しに Authorization: Bearer $HIGSGEN_SERVICE_TOKEN を付けてください。まず GET /api/platform/cinema-executions/${executionId || '<execution-id>'} でタスクを読み、awaiting-quoteの全生成タスクを各payloadの creditGuard に従ってHiggsfield MCPの estimate_video_cost に本番同一params（use_unlim:false）を渡して実測し、POST /quotesへ記録してください。上限超過でneeds-approvalになったら生成せず終了してください。queuedになったタスクだけをPOST /api/platform/execution-tasks/claimで1件ずつclaimし、payloadのmodel・duration・prompt・Cast・Location参照を使って動画生成してください。結果をoutputDirectoryへダウンロードして実在確認し、成功・失敗ともledger.mdへ記録した後、PATCH /api/platform/execution-tasks/:idへ jobId と ledgerRecorded:true（成功時はlocalPathとcreditsも）を返してください。render-finalはローカルPhase 6 workerが処理するためclaimしないでください。`,
     auto: `既存成果物と approvals.json を読み、次に必要なフェーズを1つだけ実行してユーザー承認待ちで停止してください。`,
   };
   return `/higsgen projects/${slug} を続行してください。${prompts[target] ?? prompts.auto}${revision}`;
@@ -823,12 +1244,23 @@ const workflowStageReady = async (dir, stage) => {
   }
   if (stage === 'storyboard') {
     const meta = await readJsonIfExists(path.join(dir, 'meta.json'));
-    const cinema = normalizeCinemaConfig((await readJsonIfExists(path.join(dir, 'cinema.json'))) ?? {}, { targetDuration: meta?.duration ?? 30 });
+    const cinemaSource = (await readJsonIfExists(path.join(dir, 'cinema.json'))) ?? {};
+    const marketingSingle = Boolean(meta?.marketingCampaignId);
+    const cinema = normalizeCinemaConfig(marketingSingle ? { ...cinemaSource, mode: 'single-generation' } : cinemaSource, {
+      targetDuration: meta?.targetDuration ?? meta?.duration ?? 30,
+      minTargetDuration: meta?.musicVideo === true ? 1 : marketingSingle ? 4 : 15,
+      maxTargetDuration: meta?.musicVideo === true ? 3600 : marketingSingle ? 30 : 60,
+    });
     const duration = parseStoryboardScenes(text).reduce((sum, scene) => sum + scene.duration, 0);
-    const expectedDuration = cinema.mode === 'cinema-production' ? cinema.targetDuration : Number(meta?.duration ?? duration);
+    const expectedDuration = cinema.targetDuration;
     const durationReady = duration > 0 && Math.abs(duration - expectedDuration) < 0.01;
-    const imageReady = storyboardModeOf(meta) === 'text' || await storyboardImageReady(dir);
+    const imageReady = await storyboardArtifactsReady(dir, meta);
     return durationReady && imageReady;
+  }
+  if (stage === 'shotlist') {
+    const timeline = await readJsonIfExists(path.join(dir, 'timeline.json'));
+    return Array.isArray(timeline?.scenes) && timeline.scenes.length > 0 &&
+      timeline.scenes.every((scene) => String(scene.prompt ?? '').trim().length > 0);
   }
   return true;
 };
@@ -1021,9 +1453,60 @@ const startAiEditWorker = async (slug, requestId) => {
   return { ok: true, jobId: request.platformJobId, requestId: request.id };
 };
 
+const runProjectStoryboardSheet = async (dir, append) => {
+  const meta = (await readJsonIfExists(path.join(dir, 'meta.json'))) ?? {};
+  if (await storyboardArtifactsReady(dir, meta)) return null;
+  const promptPath = path.join(dir, '_codex', 'storyboard-prompt.md');
+  const prompt = await readTextIfExists(promptPath);
+  if (!prompt || prompt.includes('{{')) throw new Error('絵コンテ画像用のCodexプロンプトがありません');
+  const approvals = (await readJsonIfExists(path.join(dir, 'approvals.json'))) ?? {};
+  const references = [
+    ...Object.values(approvals.characters ?? {}).map((character) => character.image),
+    meta.productImagePath,
+    meta.singerImagePath,
+  ].filter(Boolean).map((relative) => path.resolve(dir, relative)).filter((candidate) => {
+    const prefix = `${path.resolve(dir)}${path.sep}`;
+    return candidate.startsWith(prefix) && existsSync(candidate) && ['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(candidate).toLowerCase());
+  });
+  const invocation = storyboardSheetCodexInvocation({ root: ROOT, referenceImages: [...new Set(references)], prompt });
+  const outputPath = path.join(dir, 'assets', 'frames', 'storyboard-sheet.png');
+  await mkdir(path.dirname(outputPath), { recursive: true });
+  append(`\n=== Codex Image2 storyboard worker ${new Date().toISOString()} ===\n`);
+  const command = process.env.HIGSGEN_CODEX_BIN || 'codex';
+  const proc = spawn(command, invocation.args, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] });
+  proc.stdin.on('error', (error) => append(`\n=== storyboard stdin error: ${error.message} ===\n`));
+  proc.stdin.end(invocation.stdin);
+  proc.stdout.on('data', append);
+  proc.stderr.on('data', append);
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error = null) => {
+      if (settled) return;
+      settled = true;
+      error ? reject(error) : resolve();
+    };
+    proc.on('close', (code) => finish(code === 0 ? null : new Error(`Codex storyboard worker exited with ${code}`)));
+    proc.on('error', finish);
+  });
+  const dimensions = assertStoryboardSheetPng(await readFile(outputPath));
+  if (meta.marketingCampaignId && !await storyboardStartImageReady(dir)) {
+    throw new Error('Marketing絵コンテの開始フレーム assets/frames/cut-01.png がありません');
+  }
+  append(`\n=== storyboard ready ${dimensions.width}x${dimensions.height} ===\n`);
+  return dimensions;
+};
+
+const headlessClaudeArgs = (prompt, target) => {
+  const args = ['-p', prompt, '--permission-mode', 'acceptEdits'];
+  if (new Set(['characters', 'storyboard']).has(target)) {
+    args.push('--allowedTools', 'Bash(codex *)');
+  }
+  return args;
+};
+
 const startHeadlessRun = async (slug, target = 'auto', feedback = '', executionId = '') => {
   if (runningJobs.has(slug) || runningAiEdits.has(slug)) return { ok: false, error: 'already-running' };
-  if (![...WORKFLOW_STAGES, 'video', 'auto'].includes(target)) return { ok: false, error: 'unknown-target' };
+  if (![...ARTIFACT_STAGES, 'video', 'auto'].includes(target)) return { ok: false, error: 'unknown-target' };
   const dir = path.join(PROJECTS_DIR, slug);
   let production = await platform.service.findProductionByLegacySlug(slug);
   if (!production) {
@@ -1042,7 +1525,7 @@ const startHeadlessRun = async (slug, target = 'auto', feedback = '', executionI
   await mkdir(path.dirname(logPath), { recursive: true });
   const header = `=== HIGSGEN headless run ${new Date().toISOString()} / ${target} ===\n`;
   await writeFile(logPath, header, 'utf-8');
-  const proc = spawn(process.env.HIGSGEN_CLAUDE_BIN || 'claude', ['-p', workflowPrompt(slug, target, feedback, executionId), '--permission-mode', 'acceptEdits'], {
+  const proc = spawn(process.env.HIGSGEN_CLAUDE_BIN || 'claude', headlessClaudeArgs(workflowPrompt(slug, target, feedback, executionId), target), {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -1060,8 +1543,17 @@ const startHeadlessRun = async (slug, target = 'auto', feedback = '', executionI
     finished = true;
     append(`\n=== 終了 (exit ${code}) ===\n`);
     try {
-      if (WORKFLOW_STAGES.includes(target)) {
-        const ready = code === 0 && await workflowStageReady(dir, target);
+      if (ARTIFACT_STAGES.includes(target)) {
+        let artifactError = null;
+        if (code === 0 && target === 'storyboard' && !await storyboardImageReady(dir)) {
+          try {
+            await runProjectStoryboardSheet(dir, append);
+          } catch (error) {
+            artifactError = error;
+            append(`\n=== 絵コンテ画像生成失敗: ${error.message} ===\n`);
+          }
+        }
+        const ready = code === 0 && !artifactError && await workflowStageReady(dir, target);
         if (ready && target === 'storyboard') await rm(path.join(dir, 'timeline.json'), { force: true });
         await updateWorkflowStage(dir, target, ready ? 'pending' : 'failed', feedback);
         await platform.importLegacyProject(slug);
@@ -1069,7 +1561,7 @@ const startHeadlessRun = async (slug, target = 'auto', feedback = '', executionI
           status: ready ? 'succeeded' : 'failed',
           progress: ready ? 1 : 0,
           result: ready ? { target, approvalStatus: 'pending' } : null,
-          error: ready ? null : `Phase ${target} did not produce a valid artifact (exit ${code})`,
+          error: ready ? null : artifactError?.message ?? `Phase ${target} did not produce a valid artifact (exit ${code})`,
           finishedAt: new Date().toISOString(),
         });
       } else {
@@ -1130,6 +1622,55 @@ const startHeadlessRun = async (slug, target = 'auto', feedback = '', executionI
   return { ok: true, jobId: durableJob.id };
 };
 
+const startHiggsfieldRun = async (slug, executionId) => {
+  if (runningJobs.has(slug) || runningAiEdits.has(slug)) return { ok: false, error: 'already-running' };
+  const status = await higgsfieldRuntime.status({ connect: true });
+  if (!status.authenticated || !status.connected) {
+    const error = new Error(status.error || 'Higgsfield MCPへ接続できません');
+    error.statusCode = 503;
+    throw error;
+  }
+  const production = await platform.service.findProductionByLegacySlug(slug);
+  const durableJob = await platform.service.createJob({
+    productionId: production?.id,
+    type: 'pipeline',
+    target: 'video',
+    status: 'queued',
+    payload: { slug, executionId, runtime: 'higgsfield-mcp' },
+  });
+  await platform.service.updateJob(durableJob.id, { status: 'running', attempts: 1, startedAt: new Date().toISOString() });
+  const abortController = new AbortController();
+  const logPath = path.join(PROJECTS_DIR, slug, '_ui', 'run.log');
+  await mkdir(path.dirname(logPath), { recursive: true });
+  await writeFile(logPath, `=== HIGSGEN Higgsfield MCP run ${new Date().toISOString()} / ${executionId} ===\n`, 'utf8');
+  const append = (message) => appendFile(logPath, `${message}\n`, 'utf8').catch(() => {});
+  runningJobs.set(slug, { target: 'video', jobId: durableJob.id, executionId, abortController, startedAt: Date.now() });
+  higgsfieldWorker.run(executionId, { signal: abortController.signal }).then(async (execution) => {
+    const jobStatus = execution.status === 'needs-approval' ? 'needs-approval'
+      : ['rendering', 'succeeded'].includes(execution.status) ? 'succeeded'
+        : execution.status === 'cancelled' ? 'cancelled' : execution.status === 'failed' ? 'failed' : 'interrupted';
+    await append(`=== MCP worker finished: ${execution.status} ===`);
+    await platform.service.updateJob(durableJob.id, {
+      status: jobStatus,
+      progress: jobStatus === 'succeeded' ? 1 : 0,
+      result: ['succeeded', 'needs-approval'].includes(jobStatus) ? { target: 'video', executionId } : null,
+      error: jobStatus === 'failed' ? 'Higgsfield generation failed' : null,
+      finishedAt: new Date().toISOString(),
+    });
+  }).catch(async (error) => {
+    await append(`=== MCP worker paused: ${error.message} ===`);
+    await platform.service.updateJob(durableJob.id, {
+      status: 'interrupted',
+      error: error.message,
+      finishedAt: new Date().toISOString(),
+    }).catch(() => {});
+  }).finally(() => {
+    runningJobs.delete(slug);
+    setTimeout(() => startNextAiEditWorker(slug).catch((error) => console.error(`AI edit queue failed: ${error.message}`)), 0);
+  });
+  return { ok: true, jobId: durableJob.id, runtime: 'higgsfield-mcp' };
+};
+
 const serveFile = async (res, filePath, rangeHeader) => {
   try {
     const st = await stat(filePath);
@@ -1182,6 +1723,265 @@ const handleApi = async (req, res, url, userId) => {
     const balance = await readJsonIfExists(BALANCE_FILE);
     return json(res, 200, balance ?? { credits: null, updatedAt: null });
   }
+  if (req.method === 'GET' && url.pathname === '/api/marketing') {
+    return json(res, 200, await marketingApiPayload(await readMarketingState(), userId));
+  }
+  if (req.method === 'POST' && url.pathname === '/api/marketing/assets') {
+    let originalName;
+    try {
+      originalName = decodeURIComponent(String(req.headers['x-file-name'] ?? ''));
+    } catch {
+      req.resume();
+      return json(res, 422, { error: 'ファイル名を読み取れません' });
+    }
+    let upload;
+    try {
+      upload = normalizeMarketingImageUpload({
+        kind: url.searchParams.get('kind'),
+        fileName: originalName,
+        contentType: req.headers['content-type'],
+        size: Number(req.headers['content-length'] ?? 0),
+      });
+    } catch (error) {
+      req.resume();
+      return json(res, 422, { error: error.message });
+    }
+    const assetDir = safeMarketingAssetPath(upload.kind);
+    await mkdir(assetDir, { recursive: true });
+    const file = uploadFileName(upload.fileName, upload.extension);
+    const destination = safeMarketingAssetPath(upload.kind, file);
+    try {
+      const size = await receiveUpload(req, destination, MARKETING_IMAGE_MAX_BYTES);
+      const bytes = await readFile(destination);
+      const detected = detectMarketingImageType(bytes);
+      if (!marketingImageTypesMatch(upload.extension, detected)) throw new Error('画像の内容と拡張子が一致しません');
+      const relative = `${upload.kind}/${file}`;
+      const asset = {
+        id: randomUUID(),
+        kind: upload.kind,
+        name: upload.fileName,
+        file,
+        path: relative,
+        url: marketingAssetUrl(relative),
+        mime: detected === '.png' ? 'image/png' : detected === '.webp' ? 'image/webp' : 'image/jpeg',
+        size,
+        uploadedAt: new Date().toISOString(),
+      };
+      const marketing = await readMarketingState();
+      marketing.assets ??= { productImage: null, avatar: null, characterSheet: null };
+      if (upload.kind === 'product') marketing.assets.productImage = asset;
+      else {
+        marketing.assets.avatar = asset;
+        if (!['queued', 'running'].includes(marketing.assets.characterSheet?.status)) marketing.assets.characterSheet = null;
+      }
+      const saved = await saveMarketingState(marketing);
+      return json(res, 201, { ...(await marketingApiPayload(saved, userId)), asset });
+    } catch (error) {
+      await rm(destination, { force: true }).catch(() => {});
+      return json(res, 422, { error: `アップロードに失敗しました: ${error.message}` });
+    }
+  }
+  if (req.method === 'POST' && url.pathname === '/api/marketing/character-sheets') {
+    if (runningMarketingCharacterSheets.size > 0) return json(res, 409, { error: '別のキャラクターシートを生成中です' });
+    const body = await readBody(req);
+    const marketing = await readMarketingState();
+    const avatar = marketing.assets?.avatar;
+    if (!avatar) return json(res, 422, { error: '先にアバター画像をアップロードしてください' });
+    const avatarPath = safeMarketingAssetPath(...String(avatar.path).split('/'));
+    const avatarInfo = avatarPath ? await stat(avatarPath).catch(() => null) : null;
+    if (!avatarInfo?.isFile() || avatarInfo.size <= 0) return json(res, 422, { error: 'アップロード済みアバターが見つかりません' });
+    let job;
+    try {
+      job = createCharacterSheetJob({
+        avatar: { ...avatar, path: avatarPath },
+        characterName: body.characterName,
+        description: body.description,
+        style: body.style,
+      }, { id: `sheet-${randomUUID()}` });
+      const outputPath = safeMarketingAssetPath(...job.outputPath.split('/'));
+      job.prompt = buildCharacterSheetPrompt({
+        avatarPath,
+        outputPath,
+        characterName: job.characterName,
+        description: job.description,
+        style: job.style,
+      });
+    } catch (error) {
+      return json(res, 422, { error: error.message });
+    }
+    marketing.assets.characterSheet = job;
+    await saveMarketingState(marketing);
+    try {
+      await startMarketingCharacterSheet(job, avatarPath);
+    } catch (error) {
+      await updateMarketingCharacterSheet(job.id, { status: 'failed', error: error.message });
+      return json(res, 500, { error: `キャラクターシートを開始できません: ${error.message}` });
+    }
+    const current = await readMarketingState();
+    return json(res, 202, { ...(await marketingApiPayload(current, userId)), characterSheet: current.assets.characterSheet });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/marketing/import') {
+    const body = await readBody(req);
+    let posts;
+    try {
+      posts = parseTikTokCsv(body.csv);
+    } catch (error) {
+      return json(res, 422, { error: error.message });
+    }
+    if (!posts.length) return json(res, 422, { error: '分析できる投稿がありません' });
+    const current = await readMarketingState();
+    const platform = ['tiktok', 'youtube'].includes(body.platform) ? body.platform : 'tiktok';
+    const marketing = marketingStateFromPosts(posts, current, { source: 'csv', sourceName: String(body.sourceName ?? 'Shorts Analytics CSV'), platform });
+    return json(res, 200, { marketing: await saveMarketingState(marketing) });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/marketing/strategy') {
+    const marketing = await readMarketingState();
+    marketing.analytics = analyzeTikTokPosts(marketing.posts);
+    marketing.strategy = buildGrowthStrategy(marketing.analytics, marketing.posts, { platform: marketing.platform });
+    marketing.pipeline = { ...marketing.pipeline, current: 'strategize' };
+    return json(res, 200, { marketing: await saveMarketingState(marketing) });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/marketing/automation') {
+    const body = await readBody(req);
+    const marketing = await readMarketingState();
+    const cadence = [3, 5, 7, 14].includes(Number(body.cadence)) ? Number(body.cadence) : marketing.automation.cadence;
+    marketing.automation = {
+      ...marketing.automation,
+      enabled: body.enabled === true,
+      approvalRequired: body.approvalRequired !== false,
+      cadence,
+      publishWindow: ['07:00–09:00', '12:00–14:00', '19:00–22:00'].includes(body.publishWindow) ? body.publishWindow : marketing.automation.publishWindow,
+      nextRunAt: body.enabled === true ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null,
+    };
+    return json(res, 200, { marketing: await saveMarketingState(marketing) });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/marketing/automation/run') {
+    const marketing = await readMarketingState();
+    let idea = marketing.strategy?.plan?.find((item) => item.status === 'planned');
+    if (!idea) {
+      marketing.strategy = buildGrowthStrategy(marketing.analytics, marketing.posts, { platform: marketing.platform });
+      idea = marketing.strategy.plan[0];
+    }
+    marketing.strategy.plan = marketing.strategy.plan.map((item) => item.id === idea.id ? { ...item, status: 'brief-ready' } : item);
+    marketing.automation.lastRunAt = new Date().toISOString();
+    marketing.automation.nextRunAt = marketing.automation.enabled ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() : null;
+    marketing.pipeline = { current: 'create', lastIdeaId: idea.id };
+    await saveMarketingState(marketing);
+    return json(res, 200, { marketing, idea: marketing.strategy.plan.find((item) => item.id === idea.id) });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/marketing/new') {
+    const marketing = startNewMarketingDraft(await readMarketingState());
+    await saveMarketingState(marketing);
+    return json(res, 200, await marketingApiPayload(marketing, userId));
+  }
+  if (req.method === 'DELETE' && url.pathname.startsWith('/api/marketing/campaigns/')) {
+    let campaignId;
+    try {
+      campaignId = decodeURIComponent(url.pathname.slice('/api/marketing/campaigns/'.length));
+    } catch {
+      return json(res, 422, { error: 'キャンペーンIDを読み取れません' });
+    }
+    try {
+      const marketing = removeMarketingCampaign(await readMarketingState(), campaignId);
+      await saveMarketingState(marketing);
+      return json(res, 200, await marketingApiPayload(marketing, userId));
+    } catch (error) {
+      return json(res, 404, { error: error.message });
+    }
+  }
+  if (req.method === 'POST' && url.pathname === '/api/marketing/campaigns') {
+    const body = await readBody(req);
+    const marketing = await readMarketingState();
+    let registeredAvatar = null;
+    const registeredAvatarId = String(body.registeredAvatarId ?? '');
+    if (registeredAvatarId) {
+      const library = await platform.service.workspaceLibrary(platform.service.defaultWorkspaceId, userId);
+      const element = library.cast.find((item) => item.id === registeredAvatarId);
+      if (!element) return json(res, 422, { error: '選択した登録済みアバターが見つかりません' });
+      registeredAvatar = {
+        id: element.id,
+        name: element.name,
+        canonicalDescription: element.canonicalDescription,
+        referenceStorageKeys: element.referenceStorageKeys ?? [],
+        higgsfieldElementId: element.metadata?.higgsfieldElementId ?? null,
+      };
+    }
+    const productImage = marketing.assets?.productImage;
+    const avatar = registeredAvatar ? null : marketing.assets?.avatar;
+    const characterSheet = marketing.assets?.characterSheet?.status === 'ready' && marketing.assets.characterSheet.avatarAssetId === avatar?.id
+      ? marketing.assets.characterSheet
+      : null;
+    let campaign;
+    try {
+      campaign = createMarketingCampaign({
+        ...body,
+        registeredAvatar,
+        productImagePath: productImage ? safeMarketingAssetPath(...productImage.path.split('/')) : '',
+        avatarPath: avatar ? safeMarketingAssetPath(...avatar.path.split('/')) : '',
+        characterSheetPath: characterSheet ? safeMarketingAssetPath(...characterSheet.outputPath.split('/')) : '',
+        characterStyle: registeredAvatar ? body.characterStyle : avatar ? (characterSheet?.style || marketing.assets?.characterSheet?.style || body.characterStyle) : '',
+      }, { analytics: marketing.analytics });
+    } catch (error) {
+      return json(res, 422, { error: error.message });
+    }
+    marketing.campaigns = [campaign, ...(marketing.campaigns ?? []).filter((item) => item.id !== campaign.id)].slice(0, 30);
+    marketing.draftActive = false;
+    marketing.activeCampaignId = campaign.id;
+    const product = { name: campaign.productName, url: campaign.productUrl, promise: campaign.promise, updatedAt: campaign.createdAt };
+    marketing.products = [product, ...(marketing.products ?? []).filter((item) => item.url !== product.url || item.name !== product.name)].slice(0, 20);
+    await saveMarketingState(marketing);
+    return json(res, 201, { ...(await marketingApiPayload(marketing, userId)), campaign });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/higgsfield/status') {
+    const status = await higgsfieldRuntime.status({ connect: true });
+    return json(res, 200, {
+      configured: status.configured,
+      authenticated: status.authenticated,
+      connected: status.connected,
+      loginRunning: Boolean(higgsfieldLogin),
+      account: status.authenticated ? {
+        credits: status.account?.credits ?? null,
+        subscriptionPlanType: status.account?.subscription_plan_type ?? status.account?.plan ?? null,
+      } : null,
+      workspaces: (status.workspaces ?? []).map((workspace) => ({
+        id: workspace.id,
+        name: workspace.name,
+        type: workspace.type,
+        planType: workspace.plan_type,
+        credits: workspace.credits,
+        isSelected: workspace.is_selected === true,
+      })),
+      selectedWorkspaceId: status.selectedWorkspace?.id ?? null,
+      error: status.error ?? null,
+    });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/higgsfield/login') {
+    return json(res, 202, startHiggsfieldLogin());
+  }
+  if (req.method === 'POST' && url.pathname === '/api/higgsfield/workspace') {
+    const body = await readBody(req);
+    const session = await higgsfieldRuntime.session();
+    try {
+      if (body.workspaceId) await session.selectWorkspace(body.workspaceId);
+      else await session.clearWorkspace();
+    } finally {
+      await session.close();
+    }
+    return json(res, 200, { ok: true });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/higgsfield/generations') {
+    const session = await higgsfieldRuntime.session();
+    try {
+      const result = await session.generations({
+        type: ['image', 'video', 'audio', '3d'].includes(url.searchParams.get('type')) ? url.searchParams.get('type') : 'video',
+        size: url.searchParams.get('size') ?? 25,
+        cursor: url.searchParams.get('cursor'),
+      });
+      return json(res, 200, { items: result?.items ?? [], nextCursor: result?.next_cursor ?? null });
+    } finally {
+      await session.close();
+    }
+  }
   if (req.method === 'GET' && url.pathname === '/api/projects') {
     return json(res, 200, { projects: await listProjects(userId) });
   }
@@ -1198,14 +1998,26 @@ const handleApi = async (req, res, url, userId) => {
       return json(res, 409, { error: `プロジェクト ${slug} は既に存在します` });
     }
     // おまかせモード: セリフあり → Seedance 2.0（ネイティブ音声）/ なし → MiniMax H3（2K）
-    const dialogue = body.dialogue === true;
+    const projectType = body.projectType === 'singing-mv' ? 'singing-mv' : 'story-video';
+    const musicVideo = projectType === 'singing-mv';
+    const marketingProject = !musicVideo && Boolean(body.marketingCampaignId || body.marketingVariantId);
+    const requestedTargetDuration = marketingProject
+      ? Math.max(4, Math.min(30, Number(body.cinemaDuration) || 15))
+      : Number(body.cinemaDuration);
+    const dialogue = musicVideo || body.dialogue === true;
     const engineMode = body.engine === 'auto' ? 'auto' : 'manual';
-    const resolvedEngine = body.engine === 'auto' ? resolveAutoEngine(dialogue) : String(body.engine);
+    const resolvedEngine = body.engine === 'auto' ? resolveAutoEngine(dialogue, requestedTargetDuration) : String(body.engine);
+    if (marketingProject && requestedTargetDuration > ENGINES[resolvedEngine].duration) {
+      return json(res, 422, { error: `${requestedTargetDuration}秒の動画には最大${ENGINES[resolvedEngine].duration}秒の${ENGINES[resolvedEngine].model}を使用できません。おまかせ、またはSeedance 2.5を選択してください` });
+    }
     let characters;
     try {
       characters = normalizeRequestedCharacters(body.characters);
     } catch (error) {
       return json(res, 422, { error: error.message });
+    }
+    if (characters.some((character) => character.referenceImagePath)) {
+      return json(res, 422, { error: 'ベース画像はプロジェクト作成後にアップロードして紐づけてください' });
     }
     const params = {
       title: String(body.title),
@@ -1215,26 +2027,42 @@ const handleApi = async (req, res, url, userId) => {
       engine: resolvedEngine,
       engineMode,
       dialogue,
+      projectType,
+      musicVideo,
+      masterAudioName: musicVideo ? String(body.masterAudioName ?? '') : '',
+      singerImageName: musicVideo ? String(body.singerImageName ?? '') : '',
+      mvScope: musicVideo && body.mvScope === 'test' ? 'test' : 'full',
+      mvTestStart: Math.max(0, Number(body.mvTestStart ?? 0)),
+      mvTestDuration: Math.max(1, Math.min(30, Number(body.mvTestDuration ?? 20))),
+      mvCostume: musicVideo ? String(body.mvCostume ?? '') : '',
+      mvStage: musicVideo ? String(body.mvStage ?? '') : '',
+      mvDirection: musicVideo ? String(body.mvDirection ?? '') : '',
       aspect: String(body.aspect),
       storyboardMode: STORYBOARD_MODES.has(body.storyboardMode) ? String(body.storyboardMode) : 'both',
-      nativeAudio: body.nativeAudio !== false,
+      nativeAudio: musicVideo ? false : body.nativeAudio !== false,
       narration: body.narration === true,
       language: String(body.language ?? '日本語'),
       creditLimit: Number(body.creditLimit ?? 100),
       characters,
+      marketingCampaignId: String(body.marketingCampaignId ?? '').slice(0, 160),
+      marketingVariantId: String(body.marketingVariantId ?? '').slice(0, 160),
     };
     const requestedCinema = normalizeCinemaConfig({
-      mode: body.productionMode,
-      targetDuration: body.cinemaDuration,
+      mode: musicVideo ? 'cinema-production' : marketingProject ? 'single-generation' : body.productionMode,
+      targetDuration: requestedTargetDuration,
       resolution: body.resolution,
       pacing: body.pacing,
       defaultModelAdapter: resolvedEngine,
-    }, { targetDuration: ENGINES[params.engine].duration });
-    params.productionMode = requestedCinema.mode;
-    params.targetDuration = requestedCinema.mode === 'cinema-production' ? requestedCinema.targetDuration : ENGINES[params.engine].duration;
+    }, {
+      targetDuration: marketingProject ? requestedTargetDuration : ENGINES[params.engine].duration,
+      minTargetDuration: musicVideo ? 1 : marketingProject ? 4 : 15,
+      maxTargetDuration: musicVideo ? 3600 : marketingProject ? ENGINES[params.engine].duration : 60,
+    });
+    params.productionMode = musicVideo ? 'cinema-production' : marketingProject ? 'single-generation' : requestedCinema.mode;
+    params.targetDuration = marketingProject || requestedCinema.mode === 'cinema-production' ? requestedCinema.targetDuration : ENGINES[params.engine].duration;
     params.resolution = requestedCinema.resolution;
     params.pacing = requestedCinema.pacing;
-    const meta = { ...params, slug, createdAt: new Date().toISOString(), model: ENGINES[params.engine].model, duration: ENGINES[params.engine].duration };
+    const meta = { ...params, slug, createdAt: new Date().toISOString(), model: ENGINES[params.engine].model, duration: params.targetDuration };
     await scaffoldProject(slug, buildBrief(params), meta);
     const imported = await platform.importLegacyProject(slug);
     return json(res, 201, { slug, productionId: imported.productionId, runPrompt: runPrompt(slug) });
@@ -1261,13 +2089,27 @@ const handleApi = async (req, res, url, userId) => {
     if (req.method === 'GET' && parts.length === 3) {
       return json(res, 200, { project: await projectDetail(slug, userId), runPrompt: runPrompt(slug) });
     }
-    if (req.method === 'POST' && parts[3] === 'run') {
+    if (req.method === 'GET' && parts[3] === 'voice-consistency' && parts.length === 4) {
+      return json(res, 200, { voiceConsistency: await readVoiceConsistency(slug) });
+    }
+    if (req.method === 'POST' && parts[3] === 'voice-consistency' && parts.length === 4) {
+      if (runningJobs.has(slug) || runningAiEdits.has(slug)) {
+        return json(res, 409, { error: '動画生成またはAI編集の実行中は音声設定を変更できません' });
+      }
+      try {
+        const voiceConsistency = await writeVoiceConsistency(slug, await readBody(req));
+        return json(res, 200, { ok: true, voiceConsistency });
+      } catch (error) {
+        return json(res, Number(error.statusCode ?? 422), { error: error.message });
+      }
+    }
+   if (req.method === 'POST' && parts[3] === 'run') {
       const body = await readBody(req);
       const target = String(body.target ?? 'auto');
       const feedback = String(body.feedback ?? '');
       if (target === 'video') return json(res, 409, { error: '動画生成は承認・実測見積り付きの生成実行コンソールから開始してください' });
       const approvals = (await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'approvals.json'))) ?? { characters: {} };
-      const requiredPrior = { story: 'brief', characters: 'story', storyboard: 'characters', video: 'storyboard' }[target];
+      const requiredPrior = { story: 'brief', characters: 'story', storyboard: 'characters', shotlist: 'storyboard', video: 'storyboard' }[target];
       if (approvals.stages && requiredPrior && approvals.stages[requiredPrior]?.status !== 'approved') {
         return json(res, 409, { error: `${requiredPrior} のユーザー承認が必要です` });
       }
@@ -1282,7 +2124,7 @@ const handleApi = async (req, res, url, userId) => {
     if (req.method === 'POST' && parts[3] === 'assets') {
       const kind = String(url.searchParams.get('kind') ?? '');
       const config = UPLOAD_KINDS[kind];
-      if (!config) return json(res, 422, { error: 'kind は background / prop / video のいずれかです' });
+      if (!config) return json(res, 422, { error: 'アップロード種別が不正です' });
       let originalName;
       try {
         originalName = decodeURIComponent(String(req.headers['x-file-name'] ?? ''));
@@ -1305,6 +2147,10 @@ const handleApi = async (req, res, url, userId) => {
           const probe = await ffprobeMedia(destination);
           media = { duration: probe.duration, width: probe.w, height: probe.h, hasAudio: probe.hasAudio };
         }
+        if (kind === 'audio' || kind === 'voice-reference') {
+          const probe = await ffprobeAudio(destination);
+          media = { duration: probe.duration, role: kind === 'voice-reference' ? 'voice-reference' : 'master-audio-candidate' };
+        }
         const manifestPath = path.join(PROJECTS_DIR, slug, '_ui', 'assets.json');
         const library = (await readJsonIfExists(manifestPath)) ?? [];
         const asset = {
@@ -1325,6 +2171,198 @@ const handleApi = async (req, res, url, userId) => {
       } catch (error) {
         await rm(destination, { force: true }).catch(() => {});
         return json(res, 422, { error: `アップロードに失敗しました: ${error.message}` });
+      }
+    }
+    if (req.method === 'POST' && parts[3] === 'character-inputs' && parts.length === 4) {
+      if (runningJobs.has(slug) || runningAiEdits.has(slug)) return json(res, 409, { error: 'AI処理中はキャラクター設定を変更できません' });
+      const body = await readBody(req);
+      let characters;
+      try {
+        characters = normalizeRequestedCharacters(body.characters);
+      } catch (error) {
+        return json(res, 422, { error: error.message });
+      }
+      const dir = path.join(PROJECTS_DIR, slug);
+      const graph = await platform.service.productionGraph(production.id, userId);
+      const library = await platform.service.workspaceLibrary(graph.workspace.id, userId);
+      const elementsById = new Map(library.cast.map((element) => [element.id, element]));
+      const platformState = await platform.store.read();
+      for (const character of characters) {
+        if (!character.elementId) continue;
+        const element = elementsById.get(character.elementId);
+        if (!element) return json(res, 422, { error: `${character.name}に指定された登録済みElementが見つかりません` });
+        if (!element.canonicalDescription && !localElementImageOf(element, platformState) && !remoteElementImageUrlOf(element)) {
+          return json(res, 422, { error: `${element.name}にはカノニカル記述または参照画像が必要です` });
+        }
+      }
+      for (const character of characters) {
+        if (!character.referenceImagePath) continue;
+        if (!character.referenceImagePath.startsWith('assets/character-references/') || !sourceImageOf(dir, character.referenceImagePath)) {
+          return json(res, 422, { error: `${character.name}のベース画像がプロジェクト内に見つかりません` });
+        }
+      }
+      characters = await Promise.all(characters.map(async (character) => {
+        if (!character.elementId) return character;
+        const element = elementsById.get(character.elementId);
+        return {
+          ...character,
+          description: character.description || element.canonicalDescription,
+          referenceImagePath: character.referenceImagePath || await materializeCharacterElementReference(dir, element, platformState),
+        };
+      }));
+      characters = normalizeRequestedCharacters(characters);
+      const metaPath = path.join(dir, 'meta.json');
+      const meta = (await readJsonIfExists(metaPath)) ?? {};
+      const previous = normalizeRequestedCharacters(meta.characters);
+      if (JSON.stringify(previous) === JSON.stringify(characters)) return json(res, 200, { ok: true, characters, changed: false });
+      const updatedAt = new Date().toISOString();
+      const nextMeta = { ...meta, characters, charactersConfiguredAt: updatedAt };
+      await writeJson(metaPath, nextMeta);
+      await writeFile(path.join(dir, 'brief.md'), buildBrief(nextMeta), 'utf8');
+      const approvalsPath = path.join(dir, 'approvals.json');
+      const approvals = (await readJsonIfExists(approvalsPath)) ?? { characters: {} };
+      approvals.characters = {};
+      if (approvals.stages) {
+        const storyApproved = approvals.stages.story?.status === 'approved';
+        approvals.stages.characters = { status: storyApproved ? 'pending' : 'blocked', feedback: '', updatedAt };
+        approvals.stages.storyboard = { status: 'blocked', feedback: '', updatedAt };
+      } else {
+        approvals.storyboard = { ...(approvals.storyboard ?? {}), status: 'pending', feedback: '', updatedAt };
+      }
+      await writeJson(approvalsPath, approvals);
+      await rm(path.join(dir, '_ui', 'phase5-clearance.json'), { force: true });
+      await platform.importLegacyProject(slug);
+      return json(res, 200, { ok: true, characters, changed: true });
+    }
+    if (req.method === 'POST' && parts[3] === 'music-video' && parts[4] === 'separate-vocals') {
+      const result = await startVocalSeparation(slug);
+      const status = result.ok ? 202 : result.error === 'already-running' ? 409 : result.error === 'audio-runtime-missing' ? 503 : 422;
+      const messages = {
+        'already-running': 'ボーカル分離はすでに実行中です',
+        'audio-runtime-missing': 'ローカル音声分離ランタイムがありません。npm run audio:setup を実行してください',
+        'not-a-music-video': '歌唱MVとして設定されていません',
+        'master-audio-missing': 'マスター音源が見つかりません',
+      };
+      return json(res, status, result.ok ? { ok: true, jobId: result.jobId, status: 'separating-vocals' } : { error: messages[result.error] ?? result.error });
+    }
+    if (req.method === 'POST' && parts[3] === 'music-video' && parts.length === 4) {
+      if (runningVocalSeparations.has(slug)) return json(res, 409, { error: 'ボーカル分離中はMV設定を変更できません' });
+      const body = await readBody(req);
+      const dir = path.join(PROJECTS_DIR, slug);
+      const sourceMasterRelative = String(body.masterAudioPath ?? '');
+      const sourceVocalRelative = String(body.vocalStemPath ?? '');
+      const singerImageRelative = String(body.singerImagePath ?? '');
+      const sourceMaster = sourceAudioOf(dir, sourceMasterRelative);
+      const sourceVocal = sourceVocalRelative ? sourceAudioOf(dir, sourceVocalRelative) : null;
+      const singerImage = sourceImageOf(dir, singerImageRelative);
+      if (!sourceMaster) return json(res, 422, { error: 'プロジェクト内のマスター音源を指定してください' });
+      if (sourceVocalRelative && !sourceVocal) return json(res, 422, { error: 'ボーカルステムが見つかりません' });
+      if (!singerImage) return json(res, 422, { error: 'プロジェクト内の歌手写真を指定してください' });
+
+      try {
+        const sourceInfo = await ffprobeAudio(sourceMaster);
+        if (sourceVocal) {
+          const vocalInfo = await ffprobeAudio(sourceVocal);
+          if (Math.abs(Number(vocalInfo.duration) - Number(sourceInfo.duration)) > 0.1) {
+            return json(res, 422, { error: 'ボーカルステムとマスター音源の長さが一致しません' });
+          }
+        }
+        const scope = body.scope === 'test' ? 'test' : 'full';
+        let masterAudioPath = sourceMasterRelative;
+        let vocalStemPath = sourceVocal ? sourceVocalRelative : null;
+        let duration = Number(sourceInfo.duration);
+        let testStart = 0;
+        if (scope === 'test') {
+          testStart = Math.max(0, Number(body.testStart ?? 0));
+          if (testStart >= duration) return json(res, 422, { error: 'テスト開始位置が音源の終端以降です' });
+          duration = Math.min(30, Math.max(1, Number(body.testDuration ?? 20)), duration - testStart);
+          const testMasterRelative = 'assets/audio/mv-master-test.wav';
+          const testMaster = path.join(dir, testMasterRelative);
+          await runFfmpeg([
+            '-y', '-ss', String(testStart), '-i', sourceMaster, '-t', String(duration), '-vn',
+            '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', testMaster,
+          ], null);
+          const testInfo = await ffprobeAudio(testMaster);
+          duration = Number(testInfo.duration);
+          masterAudioPath = testMasterRelative;
+          if (sourceVocal) {
+            const testVocalRelative = 'assets/audio/mv-vocals-test.wav';
+            const testVocal = path.join(dir, testVocalRelative);
+            await runFfmpeg([
+              '-y', '-ss', String(testStart), '-i', sourceVocal, '-t', String(duration), '-vn',
+              '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', testVocal,
+            ], null);
+            vocalStemPath = testVocalRelative;
+          }
+        }
+
+        const plan = buildMusicVideoPlan({ duration, masterAudioPath, vocalStemPath });
+        const validation = validateMusicVideoPlan(plan);
+        if (!validation.ok) return json(res, 422, { error: validation.errors.join(' / ') });
+
+        const metaPath = path.join(dir, 'meta.json');
+        const currentMeta = (await readJsonIfExists(metaPath)) ?? {};
+        const nextMeta = {
+          ...currentMeta,
+          projectType: 'singing-mv',
+          musicVideo: true,
+          musicVideoStatus: vocalStemPath ? 'ready-for-story-development' : 'awaiting-vocal-separation',
+          sourceMasterAudioPath: sourceMasterRelative,
+          masterAudioPath,
+          vocalStemPath,
+          singerImagePath: singerImageRelative,
+          musicDuration: duration,
+          targetDuration: duration,
+          mvScope: scope,
+          mvTestStart: testStart,
+          mvTestDuration: scope === 'test' ? duration : null,
+          mvCostume: String(body.costume ?? currentMeta.mvCostume ?? ''),
+          mvStage: String(body.stage ?? currentMeta.mvStage ?? ''),
+          mvDirection: String(body.direction ?? currentMeta.mvDirection ?? ''),
+          productionMode: 'cinema-production',
+          nativeAudio: false,
+          configuredAt: new Date().toISOString(),
+        };
+        const currentCinema = (await readJsonIfExists(path.join(dir, 'cinema.json'))) ?? {};
+        const cinema = normalizeCinemaConfig({
+          ...currentCinema,
+          mode: 'cinema-production',
+          targetDuration: duration,
+          defaultModelAdapter: nextMeta.engine || 'auto',
+        }, {
+          targetDuration: duration,
+          defaultModelAdapter: nextMeta.engine || 'auto',
+          minTargetDuration: 1,
+          maxTargetDuration: 3600,
+        });
+        await writeJson(metaPath, nextMeta);
+        await writeJson(path.join(dir, 'mv-plan.json'), plan);
+        await writeJson(path.join(dir, 'cinema.json'), cinema);
+        await writeFile(path.join(dir, 'brief.md'), buildBrief(nextMeta), 'utf-8');
+        const approvalsPath = path.join(dir, 'approvals.json');
+        const approvals = (await readJsonIfExists(approvalsPath)) ?? { stages: {}, characters: {} };
+        const approvalTimestamp = new Date().toISOString();
+        approvals.stages ??= {};
+        approvals.stages.brief = { status: 'pending', feedback: '', updatedAt: approvalTimestamp };
+        for (const stage of ['story', 'characters', 'storyboard']) approvals.stages[stage] = { status: 'blocked', feedback: '', updatedAt: approvalTimestamp };
+        approvals.characters = Object.fromEntries(Object.entries(approvals.characters ?? {}).map(([name, character]) => [name, { ...character, status: 'pending', feedback: '', updatedAt: approvalTimestamp }]));
+        if (approvals.storyboard) approvals.storyboard = { ...approvals.storyboard, status: 'pending', feedback: '', updatedAt: approvalTimestamp };
+        await writeJson(approvalsPath, approvals);
+        await rm(path.join(dir, '_ui', 'phase5-clearance.json'), { force: true });
+        await platform.importLegacyProject(slug);
+        return json(res, 200, {
+          ok: true,
+          plan,
+          meta: nextMeta,
+          summary: {
+            duration,
+            segmentCount: plan.segments.length,
+            maxLipSyncSeconds: plan.maxLipSyncSeconds,
+            status: nextMeta.musicVideoStatus,
+          },
+        });
+      } catch (error) {
+        return json(res, 422, { error: `歌唱MV設定に失敗しました: ${error.message}` });
       }
     }
     // v2 非破壊タイムライン。全体を revision 付きで保存し、Undo/Redo はクライアント側スナップショットで扱う。
@@ -1352,9 +2390,13 @@ const handleApi = async (req, res, url, userId) => {
       const dir = path.join(PROJECTS_DIR, slug);
       const meta = (await readJsonIfExists(path.join(dir, 'meta.json'))) ?? {};
       const timeline = await ensureTimeline(dir, slug, meta);
-      const config = normalizeCinemaConfig(body.config ?? body, {
-        targetDuration: timeline.duration || meta.duration || 30,
+      const marketingProject = Boolean(meta.marketingCampaignId);
+      const sourceConfig = body.config ?? body;
+      const config = normalizeCinemaConfig(marketingProject ? { ...sourceConfig, mode: 'single-generation' } : sourceConfig, {
+        targetDuration: timeline.duration || meta.targetDuration || meta.duration || 30,
         defaultModelAdapter: meta.engine || 'auto',
+        minTargetDuration: meta.musicVideo === true ? 1 : marketingProject ? 4 : 15,
+        maxTargetDuration: meta.musicVideo === true ? 3600 : marketingProject ? ENGINES[meta.engine]?.duration ?? 30 : 60,
       });
       const sceneInputs = body.scenes && typeof body.scenes === 'object' ? body.scenes : {};
       const updatedTimeline = {
@@ -1377,7 +2419,19 @@ const handleApi = async (req, res, url, userId) => {
       const executions = await platform.service.listCinemaExecutions(production.id, userId);
       return json(res, 200, { ok: true, timeline: updatedTimeline, cinema: { config, plan, library, executions } });
     }
-    if (req.method === 'POST' && parts[3] === 'cinema-library') {
+    if (req.method === 'POST' && parts[3] === 'cinema-library' && parts[4] === 'higgsfield-sync') {
+      const graph = await platform.service.productionGraph(production.id, userId);
+      const session = await higgsfieldRuntime.session();
+      try {
+        const remote = await session.listReferenceElements();
+        const synced = await platform.service.syncHiggsfieldElements(graph.workspace.id, remote, userId);
+        const library = await platform.service.workspaceLibrary(graph.workspace.id, userId);
+        return json(res, 200, { ok: true, synced: synced.length, library });
+      } finally {
+        await session.close();
+      }
+    }
+    if (req.method === 'POST' && parts[3] === 'cinema-library' && parts.length === 4) {
       const body = await readBody(req);
       const production = await platform.service.findProductionByLegacySlug(slug);
       if (!production) return json(res, 409, { error: 'Production Graphへの移行が必要です' });
@@ -1390,11 +2444,15 @@ const handleApi = async (req, res, url, userId) => {
       try {
         const body = await readBody(req);
         if (runningJobs.has(slug) || runningAiEdits.has(slug)) return json(res, 409, { error: 'このプロジェクトではAI workerが既に実行中です' });
+        const meta = (await readJsonIfExists(path.join(PROJECTS_DIR, slug, 'meta.json'))) ?? {};
+        if (meta.musicVideo === true && !sourceAudioOf(path.join(PROJECTS_DIR, slug), meta.vocalStemPath)) {
+          return json(res, 409, { error: '歌唱MVの動画生成にはボーカルステムが必要です。MV設定で歌声だけの音源を登録するか、ローカル分離を完了してください' });
+        }
         await platform.importLegacyProject(slug);
         const production = await platform.service.findProductionByLegacySlug(slug);
         if (!production) return json(res, 409, { error: 'Production Graphへの移行が必要です' });
         const execution = await platform.service.createCinemaExecution(production.id, body, userId);
-        const worker = await startHeadlessRun(slug, 'video', '', execution.id);
+        const worker = await startHiggsfieldRun(slug, execution.id);
         return json(res, 201, { ok: true, execution, worker });
       } catch (error) {
         return json(res, Number(error.statusCode ?? 500), { error: error.message });
@@ -1405,8 +2463,18 @@ const handleApi = async (req, res, url, userId) => {
         const body = await readBody(req);
         if (runningJobs.has(slug) || runningAiEdits.has(slug)) return json(res, 409, { error: 'AI workerの終了を待ってから超過承認を再実行してください' });
         const execution = await platform.service.authorizeCinemaExecution(parts[4], body, userId);
-        const worker = await startHeadlessRun(slug, 'video', '', execution.id);
+        const worker = await startHiggsfieldRun(slug, execution.id);
         return json(res, 200, { ok: true, execution, worker });
+      } catch (error) {
+        return json(res, Number(error.statusCode ?? 500), { error: error.message });
+      }
+    }
+    if (req.method === 'POST' && parts[3] === 'cinema-executions' && parts[4] && parts[5] === 'resume') {
+      try {
+        const execution = await platform.service.getCinemaExecution(parts[4], userId);
+        if (!['quoting', 'queued', 'generating'].includes(execution.status)) return json(res, 409, { error: `実行 ${execution.status} は再開できません` });
+        const worker = await startHiggsfieldRun(slug, execution.id);
+        return json(res, 202, { ok: true, execution, worker });
       } catch (error) {
         return json(res, Number(error.statusCode ?? 500), { error: error.message });
       }
@@ -1415,7 +2483,10 @@ const handleApi = async (req, res, url, userId) => {
       try {
         const execution = await platform.service.cancelCinemaExecution(parts[4], userId);
         const active = runningJobs.get(slug);
-        if (active?.target === 'video') active.proc.kill('SIGTERM');
+        if (active?.target === 'video') {
+          active.abortController?.abort();
+          active.proc?.kill('SIGTERM');
+        }
         return json(res, 200, { ok: true, execution });
       } catch (error) {
         return json(res, Number(error.statusCode ?? 500), { error: error.message });
@@ -1710,6 +2781,17 @@ const server = createServer(async (req, res) => {
       return await serveFile(res, p, req.headers.range);
     }
 
+    if (url.pathname.startsWith('/marketing-assets/')) {
+      await authenticate(req);
+      const rest = url.pathname.slice('/marketing-assets/'.length).split('/').filter(Boolean).map(decodeURIComponent);
+      const assetPath = rest.length > 0 ? safeMarketingAssetPath(...rest) : null;
+      if (!assetPath) {
+        res.writeHead(400);
+        return res.end('bad path');
+      }
+      return await serveFile(res, assetPath, req.headers.range);
+    }
+
     // 静的ファイル
     const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const staticPath = path.join(PUBLIC_DIR, path.normalize(rel));
@@ -1733,7 +2815,7 @@ const resumeGenerationWorkers = async () => {
   for (const execution of resumable) {
     const production = state.productions.find((item) => item.id === execution.productionId);
     if (!production?.legacyProjectSlug || runningJobs.has(production.legacyProjectSlug) || runningAiEdits.has(production.legacyProjectSlug)) continue;
-    await startHeadlessRun(production.legacyProjectSlug, 'video', '', execution.id).catch((error) => {
+    await startHiggsfieldRun(production.legacyProjectSlug, execution.id).catch((error) => {
       console.error(`Generation worker resume failed: ${error.message}`);
     });
   }

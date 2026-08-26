@@ -12,7 +12,9 @@ export const approvalGate = (approvals = []) => {
   return { ready: missing.length === 0, required, missing };
 };
 
-const taskPayload = (plan, shot, segmentIndex, duration) => ({
+const taskPayload = (plan, shot, segmentIndex, duration) => {
+  const audioStart = Number(shot?.timelineStart ?? 0) + segmentIndex * Number(shot?.maxDuration ?? duration);
+  return ({
   planVersion: plan.version,
   mode: plan.mode,
   shotId: shot?.shotId ?? null,
@@ -25,15 +27,42 @@ const taskPayload = (plan, shot, segmentIndex, duration) => ({
   model: shot?.model ?? plan.masterAdapter?.model,
   duration,
   prompt: shot ? [shot.prompt, shot.cameraDirective].filter(Boolean).join('\n\n') : plan.masterPrompt,
+  aspectRatio: plan.aspectRatio ?? 'auto',
+  resolutionId: plan.resolutionId ?? '1080p',
+  generateAudio: (shot?.model ?? plan.masterAdapter?.model) === 'minimax_h3' ? false : plan.generateAudio !== false,
+  genre: plan.genre ?? 'auto',
+  bitrateMode: plan.bitrateMode ?? 'standard',
+  mode: (shot?.model ?? plan.masterAdapter?.model) === 'seedance_2_0' ? 'std' : null,
+  referenceInputs: shot?.referenceInputs ?? plan.masterReferenceInputs ?? [],
+  voiceProfileIds: shot?.voiceProfileIds ?? [...new Set(plan.shots.flatMap((item) => item.voiceProfileIds ?? []))],
   dialogue: shot?.dialogue ?? plan.shots.map((item) => item.dialogue).filter(Boolean).join('\n'),
+  language: plan.language ?? '',
   action: shot?.action ?? plan.shots.map((item) => item.action).filter(Boolean).join('\n'),
   camera: shot?.camera ?? null,
   castIds: shot?.castIds ?? [...new Set(plan.shots.flatMap((item) => item.castIds ?? []))],
   locationId: shot?.locationId ?? null,
   locationIds: shot ? (shot.locationId ? [shot.locationId] : []) : [...new Set(plan.shots.map((item) => item.locationId).filter(Boolean))],
-  creditGuard: { getCost: true, useUnlim: false },
+  musicVideo: plan.musicVideo === true,
+  masterAudioPath: plan.masterAudioPath ?? null,
+  vocalStemPath: plan.vocalStemPath ?? null,
+  singerImagePath: plan.singerImagePath ?? null,
+  mvCostume: plan.mvCostume ?? '',
+  mvStage: plan.mvStage ?? '',
+  mvDirection: plan.mvDirection ?? '',
+  lipSyncPolicy: plan.musicVideo === true ? {
+    dedicated: true,
+    maxSegmentSeconds: 30,
+    audioStart,
+    audioEnd: audioStart + duration,
+    vocalStemPath: plan.vocalStemPath ?? null,
+    seedanceAudioReferencePurpose: 'rhythm-only',
+    performanceGenerateAudio: false,
+    generatedSegmentAudio: 'discard',
+  } : null,
+  creditGuard: { operation: 'estimate_video_cost', useUnlim: false },
   ledgerRequired: true,
-});
+  });
+};
 
 export const buildGenerationTasks = (plan) => {
   if (plan.mode === 'single-generation') {

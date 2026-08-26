@@ -6,7 +6,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "'/Volumes/KIOXIA/AI/higsgen/.codex/hooks/gate-video.sh'",
+            "command": "bash .codex/hooks/gate-video.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*__generate_image.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash .codex/hooks/block-higgsfield-image.sh",
             "timeout": 10
           }
         ]

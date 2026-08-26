@@ -1,23 +1,24 @@
-# Higgsfield MCP ハンドオフ規約（Phase 2b / Phase 5）
+# Higgsfield MCP ハンドオフ規約（ローカル静止画登録 / Phase 5 動画生成）
+
+Higgsfieldでは静止画を生成しない。`generate_image` は禁止し、課金生成は `generate_video` のみとする。
 
 Higgsfield MCP ツールは遅延ロードされている。**フェーズ開始時に ToolSearch で一括ロード**する:
 
 ```
-ToolSearch query: "select:mcp__<higgsfield-server>__models_explore,mcp__<higgsfield-server>__generate_image,mcp__<higgsfield-server>__generate_video,mcp__<higgsfield-server>__generate_audio,mcp__<higgsfield-server>__jobs_wait,mcp__<higgsfield-server>__show_generation_by_ids,mcp__<higgsfield-server>__media_import_url,mcp__<higgsfield-server>__balance,mcp__<higgsfield-server>__get_workflow_instructions"
+ToolSearch query: "select:mcp__<higgsfield-server>__models_get,mcp__<higgsfield-server>__estimate_video_cost,mcp__<higgsfield-server>__generate_video,mcp__<higgsfield-server>__jobs_wait,mcp__<higgsfield-server>__show_generation_by_ids,mcp__<higgsfield-server>__show_generations,mcp__<higgsfield-server>__media_upload,mcp__<higgsfield-server>__media_confirm,mcp__<higgsfield-server>__show_reference_elements,mcp__<higgsfield-server>__list_workspaces,mcp__<higgsfield-server>__workspace_select,mcp__<higgsfield-server>__balance"
 ```
 
-（`<higgsfield-server>` はセッションのツール一覧に出る Higgsfield サーバーの ID/名前。
-generate_image / generate_video / balance 等が生えているサーバーがそれ）
+（`<higgsfield-server>` はセッションのツール一覧に出る Higgsfield サーバーの ID/名前）
 
 ## 共通ルール
 
 1. **クレジットガード**（最重要）:
-   - 実行前に本番と同じパラメータ + `get_cost: true` で見積る
+   - 実行前に本番と同じparams（`use_unlim: false`）を `estimate_video_cost` で見積る
    - `ledger.md` の累計 + 見積りが brief.md の上限を超えるなら、金額を提示して
      ユーザー承認を得るまで実行しない
    - `use_unlim` は**渡さない**（ユーザーが明示的に頼んだ場合のみ true）
-2. **medias の値は URL 禁止**: 過去生成の `job_id`、または `media_import_url` /
-   `media_upload` が返す `media_id` を使う。
+2. **medias の値は URL 禁止**: 過去生成の `job_id`、または `media_upload` → HTTP PUT →
+   `media_confirm` で確定した `media_id` を使う。
 3. **`recovery_tool` が返ったら即座にそのツールを呼ぶ**（説明・確認より先）。
 4. **`adjustments` が返ったら内容を確認して従う**（パラメータが補正されている）。
 5. すべての実行結果を**2 つの台帳**に即記録する:
@@ -28,7 +29,7 @@ generate_image / generate_video / balance 等が生えているサーバーが�
        "tool": "higgsfield|codex|claude-fallback", "model": "<model (params)>",
        "label": "<表示名>", "job_id": "...", "credits": 0,
        "status": "done|failed", "url": "...", "local": "assets/...",
-       "refs": [{ "value": "<job_id>", "role": "image_references", "label": "..." }],
+       "refs": [{ "value": "<media_id>", "role": "image_references", "label": "..." }],
        "prompt": "<使用プロンプト全文>", "note": "<特記事項>" }
      ```
    - Codex への設計委譲（Phase 2a / 3）も `kind: "design"` で記録する
@@ -37,6 +38,10 @@ generate_image / generate_video / balance 等が生えているサーバーが�
    リポジトリ直下の `state/balance.json` を更新する:
    `{ "credits": <残高>, "updatedAt": "<ISO8601>" }`
    UI のヘッダー残高とエンジン別「あと何回生成可能」表示はこのファイルを参照している。
+7. **請求先の明示**: セッション開始時に `list_workspaces` を確認し、共有ワークスペースへ課金する場合は
+   Studioでユーザーが選んだIDだけを `workspace_select` へ渡す。エージェントが請求先を推測しない。
+8. **履歴の用途分離**: 実行直後の確定結果は `show_generation_by_ids`、ユーザーが過去履歴を開く場合だけ
+   `show_generations` を使う。どちらもローカル台帳の代わりにはしない。
 
 ---
 
@@ -61,8 +66,8 @@ brief.md のエンジン選択に対応するモデルと必須パラメータ:
 | パラメータ | 値 |
 |-----------|-----|
 | duration | **30**（範囲 4〜30） |
-| resolution | 480p / 720p（既定 720p） |
-| mode | **"omni_reference"**（キャラ参照を渡すとき・通常こちら）/ "t2v"（参照なし） |
+| resolution | 480p / 720p / 1080p |
+| mode | **"omni_reference"**（参照あり）/ "t2v"（参照なし）/ "video_edit" / "video_extension" |
 | generate_audio | true / false |
 | medias roles | start_image / end_image / **image_references** / video_references / audio_references |
 | aspect_ratios | auto, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 |
@@ -85,7 +90,7 @@ MiniMax H3 の注意:
 - プロンプト上限は Seedance と同様に長文で失敗し得るため、圧縮フォーマット
   （キャラ識別子の冒頭集約）を使うこと
 
-※ カタログは更新されうる。生成直前に `models_explore(action:"get", model_id:...)` で
+※ カタログは更新されうる。生成直前に `models_get(model_id:...)` で
 duration 範囲・roles を再確認すること。
 
 ### 実運用で確認済みの制約（2026-08-12 実測）
@@ -106,13 +111,16 @@ duration 範囲・roles を再確認すること。
 
 ---
 
-## Phase 2b — キャラシート生成
+## ローカル静止画の登録
 
-1. `get_workflow_instructions { workflow: "character-sheet" }` をロードし、その指示を正とする。
-2. プリセット対応: アニメ → anime/2D、実写 → photoreal-unretouched、3D → 3D-stylized。
-3. プロンプトの人物記述には characters.md のカノニカル記述ブロックをそのまま使う。
-4. 生成後、承認された job_id を characters.md に記録する。
-   **この job_id が Phase 5 の `image_references` になる。**
+1. Phase 2/3の静止画はCodex CLI + `gpt-image-2`でプロジェクト内へ生成済みであることを確認する。
+2. Phase 5で参照が必要なキャラ画像・開始フレーム・商品原画像を `media_upload` で枠確保し、返ったURLへPUT後、`media_confirm`で確定する。
+3. 返った `media_id` を characters.md と台帳へ記録する。静止画登録のcreditsは0として扱う。
+4. **この media_id が Phase 5 の `image_references` / `start_image` になる。**
+5. `generate_image` は見積り・本実行とも呼ばない。登録失敗時も画像生成へ切り替えない。
+6. Marketingでは個別の `assets/frames/cut-01.*` を `start_image`、商品原画像を
+   `image_references` にする。`storyboard-sheet.*` は複数時点を含むため開始画像にしない。
+   第1カットに商品が写らなくても商品原画像を省略しない。どちらかが欠けたら見積り前に停止する。
 
 ---
 
@@ -132,8 +140,9 @@ generate_video({
     mode: "omni_reference",                      // seedance_2_5 + 参照あり時のみ
     genre: <トーン>,                              // seedance_2_0 のみ任意
     medias: [
-      { value: "<キャラAシートの job_id>", role: "image_references" },
-      { value: "<キャラBシートの job_id>", role: "image_references" }
+      { value: "<cut-01 の media_id>", role: "start_image" },
+      { value: "<商品原画像の media_id>", role: "image_references" },
+      { value: "<キャラAシートの media_id>", role: "image_references" }
     ]
   }
 })
@@ -141,10 +150,10 @@ generate_video({
 
 手順:
 
-1. 上記と同一パラメータ + `get_cost: true` で見積り → クレジットガード判定。
+1. 上記と同じparamsを `estimate_video_cost` で見積り → クレジットガード判定。
 2. 本番実行（count は付けない = 1 本）。ウィジェットに結果が出る。
 3. 生成完了後、結果 URL を確認して QC:
-   - キャラの外見がショット間で一貫しているか（image_references の効き）
+   - キャラの外見がショット間で一貫しているか（canonical role `image` の効き）
    - ショット進行が storyboard.md の順序・内容と合っているか
    - 尺が指定どおりか
 4. NG の場合: master_prompt の該当ショット行を修正して再生成（**1 回まで**。
@@ -153,11 +162,25 @@ generate_video({
 
 ### 音声の追加（必要時のみ）
 
-- **ナレーション**: `models_explore(action:"recommend", query:"text-to-speech narration <言語>")`
+- **ナレーション**: 現行のモデル探索ツールでTTSモデルを確認する。HIGSGENの動画専用ガード下ではHiggsfield個別音声生成を使わない。
   でモデル選定 → 原稿から生成 → `assets/audio/vo.mp3`
-- **BGM**: `generate_audio`（雰囲気・テンポ・尺を指定）→ `assets/audio/bgm.mp3`
+- **BGM**: ユーザー提供音源またはローカル制作音源を `assets/audio/bgm.*` へ保存する。
+  Higgsfieldの個別音声生成は使わない。
 - ナレーション中心の作品は動画側 `generate_audio: false` で競合を避ける選択肢もある
 - 合成は Phase 6（ffmpeg）で行う
+
+### 歌唱MVのリップシンク（必須分離工程）
+
+1. Seedanceの `audio_references` はカメラ・演技・リズム参照にのみ使い、リップシンク完了とはみなさない。
+2. 完成音源からローカルでボーカルステムを分離する。Higgsfieldの個別音声生成は使わない。
+3. `mv-plan.json` に従い、30秒以下の各区間を同一時刻範囲のボーカルステムで専用リップシンクする。
+   専用モデルは生成直前に現行モデルカタログで確認し、動画出力として `estimate_video_cost`、承認ゲート、
+   `ledger.md` / `ledger.json` 記録をすべて適用する。
+4. リップシンク動画の音声トラックは納品に使わない。全区間の映像だけを連結し、Phase 6で
+   `masterAudioPath` の完成音源を0秒から1回だけ合成する。区間音声の連結・クロスフェードは禁止。
+5. 区間境界の映像はカットアウェイまたはマッチカットにし、歌唱中の口元をディゾルブしない。
+
+`mv-plan.json` がない、ボーカルステムがない、または区間が30秒を超える場合は、課金生成へ進まない。
 
 ---
 
@@ -168,9 +191,9 @@ generate_video({
 Phase 6で納品キャンバスへ正規化する（ネイティブ4K生成を意味しない）。
 
 1. 各ショットの `resolvedAdapterId`、Camera Directive、Cast/Location参照、segmentCountを確認する。
-2. **全ショット/全セグメントを本番同一パラメータ + `get_cost: true` で見積り、合計に対して
+2. **全ショット/全セグメントを本番同一paramsで `estimate_video_cost` し、合計に対して
    クレジットガードを1回判定する。** 見積り未取得のショットが1件でもあれば生成しない。
-3. キャラシートを `image_references`、Location/開始フレームを適切なmedia roleで渡して計画順に生成する。
+3. キャラシートを `image`、Location/開始フレームを適切なmedia roleで渡して計画順に生成する。同期済みHiggsfield Elementは対応モデルでは `<<<element_id>>>` を使う。
 4. 各成功・失敗を直ちに台帳へ記録し、`assets/clips/shots/<order>-<shotId>-<segment>.mp4` に保存する。
 5. 全テイクを実際に確認し、Camera Grammar・180度軸・Cast/Location連続性をQCしてからPhase 6へ進む。
 
@@ -180,12 +203,12 @@ Studioの「実測見積りを開始」から起動された場合は、直接�
 API基点は通常 `http://localhost:4649`。
 
 1. `GET /api/platform/cinema-executions/:executionId` でplan snapshotと全taskを取得する。
-2. `awaiting-quote` の生成taskを本番同一payloadで `get_cost: true` / `use_unlim: false` にし、
+2. `awaiting-quote` の生成taskを本番同一payload（`use_unlim: false`）で `estimate_video_cost` に渡し、
    `POST /api/platform/cinema-executions/:executionId/quotes` へ
    `{"quotes":[{"taskId":"...","credits":0,"live":true,"provider":"higgsfield-mcp"}]}` を返す。
 3. 全quote後に `needs-approval` なら終了する。ユーザーが画面で超過承認するまで生成しない。
 4. `queued` なら `POST /api/platform/execution-tasks/claim` に
-   `{"productionId":"...","type":"generate-shot","workerId":"claude-higgsfield"}` を送り、
+   `{"productionId":"...","type":"generate-shot","workerId":"higsgen-higgsfield-mcp"}` を送り、
    返った1件だけを生成する。singleの場合のtypeは `generate-master`。
 5. 成功・失敗とも先に `ledger.md` と `ledger.json` へ記録する。成功動画はtaskの
    `outputDirectory` 配下へダウンロードして実在確認する。

@@ -126,6 +126,47 @@ test('legacy project import is idempotent and creates graph assets and approvals
   assert.equal(importedState.productions[0].metadata.cinema.mode, 'single-generation');
 });
 
+test('Marketing import records the exact product and first storyboard frame as generation references', async () => {
+  const { projectsDir, service } = await fixture();
+  const projectDir = path.join(projectsDir, 'marketing-film');
+  await mkdir(path.join(projectDir, 'assets', 'character-references'), { recursive: true });
+  await mkdir(path.join(projectDir, 'assets', 'frames'), { recursive: true });
+  await writeFile(path.join(projectDir, 'meta.json'), JSON.stringify({
+    title: 'Marketing', duration: 15, targetDuration: 15,
+    marketingCampaignId: 'campaign-1', productImagePath: 'assets/character-references/product.png',
+  }));
+  await writeFile(path.join(projectDir, 'timeline.json'), JSON.stringify({ duration: 15, scenes: [] }));
+  await writeFile(path.join(projectDir, 'approvals.json'), JSON.stringify({ stages: {} }));
+  await writeFile(path.join(projectDir, 'assets', 'character-references', 'product.png'), Buffer.alloc(32));
+  await writeFile(path.join(projectDir, 'assets', 'frames', 'cut-01.png'), Buffer.alloc(32));
+  await writeFile(path.join(projectDir, 'assets', 'frames', 'storyboard-sheet.png'), Buffer.alloc(32));
+
+  const importer = new LegacyProjectImporter({ projectsDir, service });
+  const imported = await importer.importOne('marketing-film');
+  const production = await service.findProductionByLegacySlug('marketing-film');
+  assert.equal(production.id, imported.productionId);
+  assert.equal(production.metadata.productImagePath, 'projects/marketing-film/assets/character-references/product.png');
+  assert.equal(production.metadata.storyboardStartImagePath, 'projects/marketing-film/assets/frames/cut-01.png');
+});
+
+test('Marketing image storyboard keeps cut-01 as a required path even when the worker omitted it', async () => {
+  const { projectsDir, service } = await fixture();
+  const projectDir = path.join(projectsDir, 'missing-start-frame');
+  await mkdir(path.join(projectDir, 'assets', 'frames'), { recursive: true });
+  await writeFile(path.join(projectDir, 'meta.json'), JSON.stringify({
+    title: 'Missing frame', duration: 15, targetDuration: 15,
+    marketingCampaignId: 'campaign-2', storyboardMode: 'both',
+  }));
+  await writeFile(path.join(projectDir, 'timeline.json'), JSON.stringify({ duration: 15, scenes: [] }));
+  await writeFile(path.join(projectDir, 'approvals.json'), JSON.stringify({ stages: {} }));
+  await writeFile(path.join(projectDir, 'assets', 'frames', 'storyboard-sheet.png'), Buffer.alloc(1024));
+
+  const importer = new LegacyProjectImporter({ projectsDir, service });
+  await importer.importOne('missing-start-frame');
+  const production = await service.findProductionByLegacySlug('missing-start-frame');
+  assert.equal(production.metadata.storyboardStartImagePath, 'projects/missing-start-frame/assets/frames/cut-01.png');
+});
+
 test('model adapters resolve auto mode and preserve credit guard', () => {
   const models = new ModelAdapterRegistry(engines);
   assert.equal(models.estimate('auto', { dialogue: true }).resolvedAdapterId, 'seedance-2');
@@ -133,7 +174,7 @@ test('model adapters resolve auto mode and preserve credit guard', () => {
   const handoff = models.buildHandoff('seedance-2.5', { prompt: 'A cinematic shot', medias: ['character.png'] });
   assert.equal(handoff.request.model, 'seedance_2_5');
   assert.equal(handoff.request.duration, 30);
-  assert.deepEqual(handoff.guard, { get_cost: true, use_unlim: false });
+  assert.deepEqual(handoff.guard, { operation: 'estimate_video_cost', use_unlim: false });
 });
 
 test('shared cast and locations obey workspace RBAC and feed cinema plans', async () => {
@@ -181,6 +222,20 @@ test('shared cast and locations obey workspace RBAC and feed cinema plans', asyn
   assert.match(plan.shots[0].cameraDirective, /rainy station platform/);
 });
 
+test('completed Higgsfield Elements sync into reusable cast and location records', async () => {
+  const { service } = await fixture();
+  const synced = await service.syncHiggsfieldElements(service.defaultWorkspaceId, [
+    { id: 'char-1', name: 'Remote Mika', category: 'character', status: 'completed', description: 'REMOTE MIKA CANONICAL', medias: [{ id: 'media-1', url: 'https://example.com/mika.png' }] },
+    { id: 'env-1', name: 'Remote Station', category: 'environment', status: 'completed', description: 'REMOTE STATION CANONICAL', medias: [{ id: 'media-2', url: 'https://example.com/station.png' }] },
+    { id: 'pending-1', name: 'Pending', category: 'character', status: 'processing', medias: [] },
+  ], 'owner-user');
+  assert.equal(synced.length, 2);
+  const library = await service.workspaceLibrary(service.defaultWorkspaceId, 'owner-user');
+  assert.equal(library.cast[0].metadata.higgsfieldElementId, 'char-1');
+  assert.equal(library.locations[0].metadata.higgsfieldElementId, 'env-1');
+  assert.equal(library.cast.some((item) => item.name === 'Pending'), false);
+});
+
 test('cinema execution cannot be created before all human approvals', async () => {
   const { service } = await fixture();
   const production = await service.createProduction({ workspaceId: service.defaultWorkspaceId, title: 'Blocked Film' }, 'owner-user');
@@ -197,7 +252,7 @@ test('durable cinema execution requires live quotes then queues render after gen
   assert.equal(execution.status, 'quoting');
   assert.equal(execution.tasks.length, 2);
   assert.ok(execution.tasks.every((task) => task.status === 'awaiting-quote'));
-  assert.ok(execution.tasks.every((task) => task.payload.creditGuard.getCost === true && task.payload.creditGuard.useUnlim === false));
+  assert.ok(execution.tasks.every((task) => task.payload.creditGuard.operation === 'estimate_video_cost' && task.payload.creditGuard.useUnlim === false));
 
   execution = await service.recordExecutionQuotes(execution.id, {
     quotes: [{ taskId: execution.tasks[0].id, credits: 30, live: true }],
@@ -252,6 +307,29 @@ test('credit overage needs explicit production-manager authorization', async () 
   assert.equal(execution.status, 'queued');
   assert.equal(execution.overageApprovedBy, 'owner-user');
   assert.ok(execution.tasks.every((task) => task.status === 'queued'));
+});
+
+test('remote generation checkpoint survives release without submitting a duplicate job', async () => {
+  const { service } = await fixture();
+  const production = await approvedCinemaProduction(service, { creditLimit: 100 });
+  let execution = await service.createCinemaExecution(production.id, {}, 'owner-user');
+  execution = await service.recordExecutionQuotes(execution.id, {
+    quotes: execution.tasks.map((task) => ({ taskId: task.id, credits: 10, live: true, requestHash: `hash-${task.id}` })),
+  }, 'owner-user');
+  let claimed = await service.claimExecutionTask({ productionId: production.id, type: 'generate-shot' }, 'owner-user');
+  await assert.rejects(
+    service.checkpointExecutionTask(claimed.task.id, { jobId: 'job-wrong', requestHash: 'wrong' }, 'owner-user'),
+    /does not match the live quote/,
+  );
+  const checkpoint = await service.checkpointExecutionTask(claimed.task.id, {
+    jobId: 'job-resumable', requestHash: `hash-${claimed.task.id}`,
+  }, 'owner-user');
+  assert.equal(checkpoint.checkpoint.jobId, 'job-resumable');
+  execution = await service.releaseExecutionTask(claimed.task.id, 'network unavailable', 'owner-user');
+  assert.equal(execution.status, 'queued');
+  claimed = await service.claimExecutionTask({ productionId: production.id, type: 'generate-shot' }, 'owner-user');
+  assert.equal(claimed.task.id, checkpoint.id);
+  assert.equal(claimed.task.checkpoint.jobId, 'job-resumable');
 });
 
 test('generation completion is rejected without durable ledger evidence', async () => {

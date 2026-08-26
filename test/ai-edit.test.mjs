@@ -25,7 +25,7 @@ test('AI edit transitions require explicit overage authorization path', () => {
 });
 
 test('AI edit live quotes and generation evidence are mandatory', () => {
-  assert.throws(() => normalizeLiveQuote({ credits: 20 }), /実測get_cost/);
+  assert.throws(() => normalizeLiveQuote({ credits: 20 }), /実測estimate_video_cost/);
   const request = normalizeAiEditInput({ type: 'extend' }, { creditLimit: 100 });
   assert.throws(() => validateAiEditResultShape(request, { localPath: 'clip.mp4' }), /jobId/);
   assert.doesNotThrow(() => validateAiEditResultShape(request, {
@@ -45,7 +45,17 @@ test('AI edit overage approval is capped at the explicitly approved quote', () =
 test('AI edit worker prompt preserves credit and timeline handoff rules', () => {
   const request = { id: 'edit-1', type: 'regenerate', instruction: 'redo', requiresLiveQuote: true, resultKind: 'video', creditLimit: 80 };
   const prompt = buildAiEditWorkerPrompt({ slug: 'demo', request, port: 4649 });
-  assert.match(prompt, /get_cost:true \/ use_unlim:false/);
+  assert.match(prompt, /estimate_video_cost/);
   assert.match(prompt, /status=needs-approval/);
   assert.match(prompt, /timeline\.jsonは直接書き換えず/);
+});
+
+test('dialogue rewrite keeps the language and exact wording supplied by the user', () => {
+  const request = {
+    id: 'edit-dialogue', type: 'dialogue-rewrite', instruction: '「今日は新商品を紹介します」',
+    requiresLiveQuote: true, resultKind: 'audio', creditLimit: 80,
+  };
+  const prompt = buildAiEditWorkerPrompt({ slug: 'demo', request, port: 4649 });
+  assert.match(prompt, /DIALOGUE LANGUAGE LOCK \(MANDATORY\)/);
+  assert.match(prompt, /Do not translate, localize, paraphrase/);
 });

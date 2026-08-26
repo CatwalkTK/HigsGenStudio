@@ -4,11 +4,11 @@ import { normalizeRequestedCharacters } from '../ui/project-input.mjs';
 
 test('multiple requested characters are normalized without losing their settings', () => {
   assert.deepEqual(normalizeRequestedCharacters([
-    { name: ' ミオ ', role: ' 主人公 ', description: ' 旅を始める ' },
+    { name: ' ミオ ', role: ' 主人公 ', description: ' 旅を始める ', referenceImagePath: ' assets/character-references/mio.png ', elementId: ' cast_mio ' },
     { name: 'レン', role: '相棒', description: 'ミオの幼なじみ' },
   ]), [
-    { name: 'ミオ', role: '主人公', description: '旅を始める' },
-    { name: 'レン', role: '相棒', description: 'ミオの幼なじみ' },
+    { name: 'ミオ', role: '主人公', description: '旅を始める', referenceImagePath: 'assets/character-references/mio.png', elementId: 'cast_mio' },
+    { name: 'レン', role: '相棒', description: 'ミオの幼なじみ', referenceImagePath: '', elementId: '' },
   ]);
 });
 
@@ -23,4 +23,6 @@ test('duplicate character names are rejected after normalization', () => {
 
 test('partially filled character settings require a name', () => {
   assert.throws(() => normalizeRequestedCharacters([{ role: '主人公' }]), /名前が必要/);
+  assert.throws(() => normalizeRequestedCharacters([{ referenceImagePath: 'assets/character-references/hero.png' }]), /名前が必要/);
+  assert.throws(() => normalizeRequestedCharacters([{ elementId: 'cast_hero' }]), /名前が必要/);
 });

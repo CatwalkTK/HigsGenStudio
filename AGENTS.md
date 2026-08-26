@@ -13,8 +13,11 @@
    `use_unlim: true` を自分の判断で付けない。
 3. **台帳必須**: すべての生成ジョブ（成功・失敗とも）を `ledger.md` に記録する
    （日時・フェーズ・model・prompt 要約・job_id・クレジット・結果URL）。
-4. **キャラクター一貫性**: `characters.md` の英語カノニカル記述ブロックは
+4. **静止画は Codex Image2 のみ**: キャラシートと画像絵コンテは Codex CLI から
+   `gpt-image-2` でローカル生成し、Higgsfield にはアップロード済み `media_id` として渡す。
+   Higgsfield の `generate_image` は使用禁止。Higgsfield の課金生成は動画だけに限定する。
+5. **キャラクター一貫性**: `characters.md` の英語カノニカル記述ブロックは
    全プロンプトで一字一句そのまま再利用し、キャラシート画像を medias 参照で渡す。
-5. **Codex 委譲**: キャラ設計・絵コンテは Codex に委譲（references/codex-delegation.md）。
+6. **Codex 委譲**: キャラ設計・静止画生成・絵コンテは Codex に委譲（references/codex-delegation.md）。
    Codex が使えない・失敗した場合は Codex が直接作成し、その旨を報告する。
-6. **検証なくして完了なし**: 生成物は URL/ファイルを実際に確認してから完了報告する。
+7. **検証なくして完了なし**: 生成物は URL/ファイルを実際に確認してから完了報告する。

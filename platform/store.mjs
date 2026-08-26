@@ -120,4 +120,6 @@ export class PostgresPlatformStore {
 export const createPlatformStore = ({ root, connectionString = process.env.DATABASE_URL }) =>
   connectionString
     ? new PostgresPlatformStore(connectionString)
-    : new JsonPlatformStore(path.join(root, 'state', 'platform.json'));
+    : new JsonPlatformStore(process.env.HIGSGEN_PLATFORM_FILE
+      ? path.resolve(process.env.HIGSGEN_PLATFORM_FILE)
+      : path.join(root, 'state', 'platform.json'));

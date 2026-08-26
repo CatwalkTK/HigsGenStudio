@@ -1,3 +1,5 @@
+import { dialogueLanguageLock } from './dialogue-language.mjs';
+
 export const AI_EDIT_TYPE_RULES = {
   extend: { label: 'AI extension', requiresApproval: true, requiresLiveQuote: true, resultKind: 'video' },
   regenerate: { label: 'Video regeneration', requiresApproval: true, requiresLiveQuote: true, resultKind: 'video' },
@@ -63,7 +65,7 @@ export const assertAiEditTransition = (from, to) => {
 };
 
 export const normalizeLiveQuote = (value) => {
-  if (!value || value.live !== true) fail('Higgsfield MCPの実測get_cost結果が必要です');
+  if (!value || value.live !== true) fail('Higgsfield MCPの実測estimate_video_cost結果が必要です');
   const credits = Number(value.credits);
   if (!Number.isFinite(credits) || credits < 0) fail('実測クレジットが不正です');
   return {
@@ -98,7 +100,7 @@ export const validateAiEditResultShape = (request, result) => {
 export const buildAiEditWorkerPrompt = ({ slug, request, port }) => {
   const endpoint = `http://localhost:${port}/api/projects/${slug}/ai-requests/${request.id}`;
   const quoteRule = request.requiresLiveQuote
-    ? `実行前にHiggsfield MCPへ本番と同一条件で get_cost:true / use_unlim:false を指定して実測する。PATCH ${endpoint} にquoteを含める。quote.creditsがcreditLimit ${request.creditLimit}を超え、overageApprovedByが空、またはquote.creditsがoverageApprovedCreditsを超える場合は、status=needs-approvalとして生成せず終了する。`
+    ? `実行前にHiggsfield MCPの estimate_video_cost へ本番と同一params（use_unlim:false）を渡して実測する。PATCH ${endpoint} にquoteを含める。quote.creditsがcreditLimit ${request.creditLimit}を超え、overageApprovedByが空、またはquote.creditsがoverageApprovedCreditsを超える場合は、status=needs-approvalとして生成せず終了する。`
     : '外部の有料生成は行わない。ローカル処理または分析だけを実行する。';
   const resultRule = {
     video: '成功動画をprojects配下へ保存し、result={localPath,jobId,ledgerRecorded:true,credits}を返す。',
@@ -106,11 +108,15 @@ export const buildAiEditWorkerPrompt = ({ slug, request, port }) => {
     report: '検査結果をprojects配下のMarkdownへ保存し、result={reportPath,summary}を返す。',
     stems: '分離音声をprojects配下へ保存し、result={outputs:{dialogue,bgm,ambience,sfx}}を返す。',
   }[request.resultKind];
+  const languageRule = request.type === 'dialogue-rewrite'
+    ? dialogueLanguageLock({ dialogue: request.instruction })
+    : '';
   return `/higsgen projects/${slug} のP3 AI編集workerとして依頼 ${request.id} だけを処理してください。
 HIGSGEN_SERVICE_TOKEN が設定されている場合は、全API呼び出しに Authorization: Bearer $HIGSGEN_SERVICE_TOKEN を付けてください。
 最初に GET ${endpoint} で依頼の最新状態を読み、status=runningの場合だけ続行してください。
 依頼タイプ: ${request.type}
 指示: ${request.instruction || '依頼データに従う'}
+${languageRule}
 ${quoteRule}
 ${resultRule}
 生成を行う場合は既存のキャラクター承認・絵コンテ承認・scripts/gate-phase5.sh・参照素材・カノニカル記述を維持し、成功失敗ともledger.mdとledger.jsonへ記録してください。

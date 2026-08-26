@@ -9,6 +9,8 @@
     "test:integration": "node --test test/http-api.integration.test.mjs test/postgres.integration.test.mjs",
     "test:e2e": "node e2e/browser-smoke.mjs",
     "check": "node scripts/check.mjs",
+    "mv:plan": "node scripts/create-mv-plan.mjs",
+    "audio:setup": "python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r requirements-audio.txt",
     "platform:migrate": "node scripts/migrate-platform.mjs"
   },
   "optionalDependencies": {
@@ -19,5 +21,9 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "@higgsfield/cli": "1.1.23",
+    "@modelcontextprotocol/sdk": "1.30.0"
   }
 }

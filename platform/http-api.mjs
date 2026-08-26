@@ -125,7 +125,14 @@ export const createPlatformApi = ({ service, importer, authenticateRequest }) =>
       return sendJson(res, 200, { claimed: await service.claimExecutionTask(await readJsonBody(req), userId) });
     }
     if (parts[0] === 'execution-tasks' && parts[1] && parts.length === 2 && req.method === 'PATCH') {
-      return sendJson(res, 200, { execution: await service.completeExecutionTask(parts[1], await readJsonBody(req), userId) });
+      const body = await readJsonBody(req);
+      if (body.status === 'running' && body.checkpoint) {
+        return sendJson(res, 200, { task: await service.checkpointExecutionTask(parts[1], body.checkpoint, userId) });
+      }
+      if (body.status === 'queued' && body.release === true) {
+        return sendJson(res, 200, { execution: await service.releaseExecutionTask(parts[1], body.error, userId) });
+      }
+      return sendJson(res, 200, { execution: await service.completeExecutionTask(parts[1], body, userId) });
     }
     if (req.method === 'POST' && parts[0] === 'productions' && parts[1] && parts[2] === 'sequences' && parts.length === 3) {
       return sendJson(res, 201, { sequence: await service.createGraphNode('sequences', parts[1], await readJsonBody(req), userId) });

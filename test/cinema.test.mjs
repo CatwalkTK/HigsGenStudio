@@ -7,6 +7,7 @@ import {
   normalizeSceneCinema,
 } from '../platform/cinema.mjs';
 import { ModelAdapterRegistry } from '../platform/model-adapters.mjs';
+import { buildGenerationTasks } from '../platform/execution.mjs';
 
 const models = new ModelAdapterRegistry({
   'seedance-2': { model: 'seedance_2_0', duration: 15, estCost: 67.5, nativeAudio: true, label: 'Seedance 2' },
@@ -29,6 +30,16 @@ test('cinema production is opt-in and remains available at project scope', () =>
   assert.equal(config.targetDuration, 45);
 });
 
+test('music-video cinema config preserves a three-minute target', () => {
+  const config = normalizeCinemaConfig(
+    { mode: 'cinema-production', targetDuration: 180, pacing: 'dynamic' },
+    { minTargetDuration: 1, maxTargetDuration: 3600 },
+  );
+  assert.equal(config.targetDuration, 180);
+  assert.equal(config.pacingPlan.targetDuration, 180);
+  assert.equal(config.pacingPlan.recommendedShots, 45);
+});
+
 test('camera grammar normalizes shot controls and reports contradictory movement', () => {
   const config = normalizeCinemaConfig({ continuity: { locationLock: true } });
   const scene = normalizeSceneCinema({
@@ -43,7 +54,7 @@ test('camera grammar normalizes shot controls and reports contradictory movement
 
 test('cinema plan routes dialogue automatically and honors per-shot adapters', () => {
   const config = normalizeCinemaConfig({ mode: 'cinema-production', targetDuration: 60, pacing: 'dynamic', defaultModelAdapter: 'auto' });
-  const production = { id: 'production-1', targetDuration: 60 };
+  const production = { id: 'production-1', targetDuration: 60, metadata: { language: '日本語' } };
   const shots = [
     { id: 'shot-1', name: 'Dialogue', duration: 10, metadata: { dialogue: '「行こう」', cinema: { modelAdapter: 'auto' } } },
     { id: 'shot-2', name: 'Silent', duration: 15, metadata: { dialogue: '', cinema: { modelAdapter: 'auto' } } },
@@ -59,6 +70,38 @@ test('cinema plan routes dialogue automatically and honors per-shot adapters', (
   assert.equal(plan.shots[2].segmentCount, 2);
   assert.equal(plan.totalEstimatedCredits, 517.5);
   assert.equal(plan.requiresLiveQuote, true);
+  assert.equal(plan.language, '日本語');
+  assert.equal(buildGenerationTasks(plan)[0].payload.language, '日本語');
+});
+
+test('music-video plan carries singer and immutable audio inputs into segmented rendering', () => {
+  const plan = createCinemaPlan({
+    production: {
+      id: 'production-mv',
+      targetDuration: 30,
+      metadata: {
+        musicVideo: true,
+        masterAudioPath: 'projects/demo/assets/audio/master.wav',
+        vocalStemPath: 'projects/demo/assets/audio/vocals.wav',
+        singerImagePath: 'projects/demo/assets/singers/singer.png',
+        mvCostume: 'red stage dress',
+      },
+    },
+    sequences: [{ id: 'sequence-mv', duration: 60, scenes: [{ id: 'scene-mv', shots: [{ id: 'shot-mv', name: 'Performance', duration: 60, metadata: { cinema: { modelAdapter: 'seedance-2.5' } } }] }] }],
+    config: { mode: 'cinema-production', targetDuration: 60, defaultModelAdapter: 'seedance-2.5' },
+    models,
+  });
+
+  assert.equal(plan.musicVideo, true);
+  assert.equal(plan.masterAudioPath, 'projects/demo/assets/audio/master.wav');
+  assert.equal(plan.vocalStemPath, 'projects/demo/assets/audio/vocals.wav');
+  assert.equal(plan.singerImagePath, 'projects/demo/assets/singers/singer.png');
+  assert.equal(plan.mvCostume, 'red stage dress');
+  assert.equal(plan.shots[0].segmentCount, 2);
+  const tasks = buildGenerationTasks(plan);
+  assert.deepEqual(tasks.map((task) => [task.payload.lipSyncPolicy.audioStart, task.payload.lipSyncPolicy.audioEnd]), [[0, 30], [30, 60]]);
+  assert.ok(tasks.every((task) => task.payload.lipSyncPolicy.vocalStemPath === 'projects/demo/assets/audio/vocals.wav'));
+  assert.ok(tasks.every((task) => task.payload.lipSyncPolicy.generatedSegmentAudio === 'discard'));
 });
 
 test('single generation estimates one master video instead of every storyboard shot', () => {
@@ -82,4 +125,93 @@ test('single generation estimates one master video instead of every storyboard s
   assert.equal(plan.masterAdapter.resolvedAdapterId, 'seedance-2.5');
   assert.equal(plan.totalEstimatedCredits, 195);
   assert.ok(plan.shots.every((shot) => shot.estimatedCredits === 0));
+});
+
+test('Marketingの設定尺内の複数カットを1本の生成タスクへまとめる', () => {
+  const config = normalizeCinemaConfig(
+    { mode: 'cinema-production', targetDuration: 10, pacing: 'dynamic', defaultModelAdapter: 'seedance-2' },
+    { minTargetDuration: 4, maxTargetDuration: 15 },
+  );
+  const production = {
+    id: 'production-marketing',
+    legacyProjectSlug: 'marketing-demo',
+    targetDuration: 10,
+    metadata: {
+      marketingCampaignId: 'campaign-1',
+      productImagePath: 'projects/marketing-demo/assets/character-references/product.png',
+      storyboardStartImagePath: 'projects/marketing-demo/assets/frames/cut-01.png',
+    },
+  };
+  const sequences = [{
+    id: 'sequence-marketing',
+    duration: 10,
+    scenes: [{
+      id: 'scene-marketing', metadata: {}, shots: [
+        { id: 'shot-hook', name: 'Hook', duration: 3, metadata: { prompt: 'Show the problem' } },
+        { id: 'shot-proof', name: 'Proof', duration: 4, metadata: { prompt: 'Demonstrate the product' } },
+        { id: 'shot-cta', name: 'CTA', duration: 3, metadata: { prompt: 'Finish with the CTA' } },
+      ],
+    }],
+  }];
+  const plan = createCinemaPlan({ production, sequences, config, models });
+  assert.equal(plan.mode, 'single-generation');
+  const tasks = buildGenerationTasks(plan);
+  assert.equal(plan.targetDuration, 10);
+  assert.equal(plan.shotCount, 3);
+  assert.equal(plan.generationCount, 1);
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].type, 'generate-master');
+  assert.equal(tasks[0].payload.duration, 10);
+  assert.match(tasks[0].payload.prompt, /Shot 1 \/ 3s[\s\S]*Shot 2 \/ 4s[\s\S]*Shot 3 \/ 3s/);
+  assert.deepEqual(tasks[0].payload.referenceInputs.filter((item) => ['storyboard', 'product'].includes(item.kind)), [
+    {
+      id: 'storyboard-start-frame',
+      kind: 'storyboard',
+      label: '@storyboard_start',
+      canonicalDescription: 'Opening keyframe and visual style lock. Start the generated video from this exact storyboard frame.',
+      role: 'start_image',
+      storageKeys: ['projects/marketing-demo/assets/frames/cut-01.png'],
+      required: true,
+    },
+    {
+      id: 'product-reference',
+      kind: 'product',
+      label: '@product',
+      canonicalDescription: 'Exact product identity lock. Preserve this product image’s shape, proportions, colors, cap, pump, label, logo, and packaging unchanged in every shot where the product appears.',
+      role: 'image',
+      storageKeys: ['projects/marketing-demo/assets/character-references/product.png'],
+      required: true,
+    },
+  ]);
+});
+
+test('cinema plan attaches the matching persistent voice profile to dialogue shots', () => {
+  const production = {
+    id: 'production-voice', legacyProjectSlug: 'voice-demo', targetDuration: 15,
+    metadata: {
+      voiceConsistency: {
+        enabled: true,
+        profiles: [{
+          id: 'voice-mio', characterName: 'MIO', castId: 'cast-mio', pitch: 'high',
+          referenceAudioPath: 'assets/voice-references/mio.wav',
+        }],
+      },
+    },
+  };
+  const plan = createCinemaPlan({
+    production,
+    sequences: [{ id: 'sequence-voice', duration: 15, scenes: [{ id: 'scene-voice', shots: [{
+      id: 'shot-voice', name: 'Dialogue', duration: 15,
+      metadata: { dialogue: 'MIO: Let us begin', cinema: { modelAdapter: 'seedance-2', castIds: ['cast-mio'] } },
+    }] }] }],
+    config: { mode: 'cinema-production', targetDuration: 15 },
+    models,
+    castProfiles: [{ id: 'cast-mio', name: 'MIO', canonicalDescription: 'MIO appearance', referenceStorageKeys: ['projects/voice-demo/assets/characters/mio.png'], metadata: {} }],
+  });
+  const voiceReference = plan.shots[0].referenceInputs.find((item) => item.kind === 'voice');
+  assert.equal(voiceReference.role, 'audio');
+  assert.deepEqual(voiceReference.storageKeys, ['projects/voice-demo/assets/voice-references/mio.wav']);
+  assert.deepEqual(plan.shots[0].voiceProfileIds, ['voice-mio']);
+  assert.match(voiceReference.canonicalDescription, /pitch high/);
+  assert.deepEqual(buildGenerationTasks(plan)[0].payload.voiceProfileIds, ['voice-mio']);
 });

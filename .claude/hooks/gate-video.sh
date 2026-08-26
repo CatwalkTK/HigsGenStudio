@@ -4,10 +4,8 @@
 INPUT="$(cat)"
 ROOT="${CLAUDE_PROJECT_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 
-# get_cost:true（コスト見積りのみ・課金なし）は常に許可
-if printf '%s' "$INPUT" | grep -q '"get_cost"[[:space:]]*:[[:space:]]*true'; then
-  exit 0
-fi
+# 現行Higgsfield MCPの見積りは estimate_video_cost を使う。
+# generate_video は常に課金ジョブを投入するため、引数に関係なく承認通行証を必須とする。
 
 FRESH="$(find "$ROOT/projects" -maxdepth 3 -name 'phase5-clearance.json' -mmin -120 2>/dev/null | head -1)"
 if [ -n "$FRESH" ]; then

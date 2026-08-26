@@ -240,6 +240,7 @@ export class PlatformService {
       const workspaceId = String(input.workspaceId ?? '');
       const organizationId = this.organizationForWorkspace(state, workspaceId);
       this.authorize(state, userId, organizationId, 'production.create');
+      const marketingSingle = Boolean(input.metadata?.marketingCampaignId);
       const production = entity(makeId('production'), {
         workspaceId,
         title: String(input.title ?? '').trim(),
@@ -249,7 +250,11 @@ export class PlatformService {
         legacyProjectSlug: input.legacyProjectSlug ? String(input.legacyProjectSlug) : null,
         metadata: {
           ...(input.metadata && typeof input.metadata === 'object' ? input.metadata : {}),
-          cinema: normalizeCinemaConfig(input.metadata?.cinema ?? {}, { targetDuration: input.targetDuration ?? 30 }),
+          cinema: normalizeCinemaConfig(marketingSingle ? { ...input.metadata?.cinema, mode: 'single-generation' } : input.metadata?.cinema ?? {}, {
+            targetDuration: input.targetDuration ?? 30,
+            minTargetDuration: marketingSingle ? 4 : 15,
+            maxTargetDuration: marketingSingle ? 30 : 60,
+          }),
         },
       });
       if (!production.title) {
@@ -273,9 +278,12 @@ export class PlatformService {
       if (!production) throw notFound('Production');
       const organizationId = this.organizationForProduction(state, productionId);
       this.authorize(state, userId, organizationId, 'production.manage');
-      const cinema = normalizeCinemaConfig(input, {
+      const marketingSingle = Boolean(production.metadata?.marketingCampaignId);
+      const cinema = normalizeCinemaConfig(marketingSingle ? { ...input, mode: 'single-generation' } : input, {
         ...production.metadata?.cinema,
         targetDuration: production.targetDuration ?? 30,
+        minTargetDuration: marketingSingle ? 4 : 15,
+        maxTargetDuration: marketingSingle ? 30 : 60,
       });
       production.targetDuration = cinema.targetDuration;
       production.metadata = { ...(production.metadata ?? {}), cinema };
@@ -323,6 +331,41 @@ export class PlatformService {
       });
       state[definition.collection].push(item);
       return item;
+    });
+  }
+
+  async syncHiggsfieldElements(workspaceId, elements, userId) {
+    return this.store.transaction((state) => {
+      const organizationId = this.organizationForWorkspace(state, workspaceId);
+      this.authorize(state, userId, organizationId, 'asset.write');
+      const synced = [];
+      for (const element of Array.isArray(elements) ? elements : []) {
+        if (!element?.id || String(element.status).toLowerCase() !== 'completed') continue;
+        const category = String(element.category ?? 'character');
+        const collection = category.includes('environment') ? 'locations' : category.includes('character') ? 'castProfiles' : null;
+        if (!collection) continue;
+        const prefix = collection === 'locations' ? 'location' : 'cast';
+        const id = `higgsfield_${prefix}_${String(element.id).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+        const previous = state[collection].find((item) => item.id === id);
+        const item = entity(id, {
+          workspaceId,
+          name: String(element.name ?? previous?.name ?? element.id),
+          canonicalDescription: String(element.description ?? previous?.canonicalDescription ?? ''),
+          referenceAssetIds: previous?.referenceAssetIds ?? [],
+          referenceStorageKeys: previous?.referenceStorageKeys ?? [],
+          metadata: {
+            ...(previous?.metadata ?? {}),
+            provider: 'higgsfield',
+            higgsfieldElementId: String(element.id),
+            higgsfieldElementStatus: String(element.status),
+            higgsfieldCategory: category,
+            higgsfieldMedias: Array.isArray(element.medias) ? structuredClone(element.medias) : [],
+            syncedAt: now(),
+          },
+        });
+        synced.push(upsert(state, collection, item));
+      }
+      return synced;
     });
   }
 
@@ -413,8 +456,11 @@ export class PlatformService {
           payload: {
             ...definition.payload,
             projectSlug: production.legacyProjectSlug,
-            outputDirectory: production.legacyProjectSlug ? `projects/${production.legacyProjectSlug}/assets/clips/shots` : null,
+            outputDirectory: production.legacyProjectSlug
+              ? `projects/${production.legacyProjectSlug}/assets/clips/${definition.type === 'generate-master' ? '' : 'shots'}`.replace(/\/$/, '')
+              : null,
           },
+          checkpoint: null,
           result: null,
           error: null,
           attempts: 0,
@@ -466,11 +512,18 @@ export class PlatformService {
         if (!task) throw notFound('Execution task');
         const credits = Number(quote.credits);
         if (quote.live !== true || !Number.isFinite(credits) || credits < 0) {
-          const error = new Error('Each quote must be a non-negative live get_cost result');
+          const error = new Error('Each quote must be a non-negative live estimate_video_cost result');
           error.statusCode = 422;
           throw error;
         }
-        task.quote = { live: true, credits, provider: String(quote.provider ?? 'higgsfield-mcp'), quotedAt: timestamp };
+        task.quote = {
+          live: true,
+          credits,
+          provider: String(quote.provider ?? 'higgsfield-mcp'),
+          quotedAt: timestamp,
+          requestHash: quote.requestHash ? String(quote.requestHash) : null,
+          adjustments: quote.adjustments && typeof quote.adjustments === 'object' ? structuredClone(quote.adjustments) : null,
+        };
         task.status = 'quoted';
         task.updatedAt = timestamp;
       }
@@ -546,6 +599,66 @@ export class PlatformService {
     });
   }
 
+  async checkpointExecutionTask(taskId, input, userId) {
+    return this.store.transaction((state) => {
+      const task = state.executionTasks.find((item) => item.id === taskId);
+      if (!task) throw notFound('Execution task');
+      const execution = state.cinemaExecutions.find((item) => item.id === task.executionId);
+      const organizationId = this.organizationForProduction(state, execution.productionId);
+      this.authorize(state, userId, organizationId, 'job.manage');
+      if (task.status !== 'running' || !task.type.startsWith('generate-')) {
+        const error = new Error('Only a running generation task can be checkpointed');
+        error.statusCode = 409;
+        throw error;
+      }
+      const jobId = String(input.jobId ?? '').trim();
+      if (!jobId) {
+        const error = new Error('checkpoint jobId is required');
+        error.statusCode = 422;
+        throw error;
+      }
+      if (task.quote?.requestHash && String(input.requestHash ?? '') !== task.quote.requestHash) {
+        const error = new Error('Generation request does not match the live quote');
+        error.statusCode = 409;
+        throw error;
+      }
+      const timestamp = now();
+      task.checkpoint = {
+        jobId,
+        provider: String(input.provider ?? 'higgsfield-mcp'),
+        requestHash: input.requestHash ? String(input.requestHash) : null,
+        adjustments: input.adjustments && typeof input.adjustments === 'object' ? structuredClone(input.adjustments) : null,
+        submittedAt: task.checkpoint?.submittedAt ?? timestamp,
+        updatedAt: timestamp,
+      };
+      task.updatedAt = timestamp;
+      return structuredClone(task);
+    });
+  }
+
+  async releaseExecutionTask(taskId, message, userId) {
+    return this.store.transaction((state) => {
+      const task = state.executionTasks.find((item) => item.id === taskId);
+      if (!task) throw notFound('Execution task');
+      const execution = state.cinemaExecutions.find((item) => item.id === task.executionId);
+      const organizationId = this.organizationForProduction(state, execution.productionId);
+      this.authorize(state, userId, organizationId, 'job.manage');
+      if (task.status !== 'running' || !task.checkpoint?.jobId) {
+        const error = new Error('Only a checkpointed running task can be released');
+        error.statusCode = 409;
+        throw error;
+      }
+      const timestamp = now();
+      task.status = 'queued';
+      task.error = String(message || 'Remote job is still resumable');
+      task.updatedAt = timestamp;
+      execution.status = 'queued';
+      execution.updatedAt = timestamp;
+      execution.events.push({ status: 'queued', at: timestamp, message: `Remote job ${task.checkpoint.jobId} will resume without resubmission` });
+      return this.executionViewFromState(state, execution.id);
+    });
+  }
+
   async completeExecutionTask(taskId, input, userId) {
     return this.store.transaction(async (state) => {
       const task = state.executionTasks.find((item) => item.id === taskId);
@@ -607,6 +720,7 @@ export class PlatformService {
             projectSlug: production.legacyProjectSlug,
             resolution: execution.planSnapshot.resolutionId ?? execution.planSnapshot.resolution,
             targetDuration: execution.planSnapshot.targetDuration,
+            masterAudioPath: execution.planSnapshot.musicVideo ? execution.planSnapshot.masterAudioPath : null,
             sources: generationTasks.sort(byOrder).map((item) => ({ taskId: item.id, duration: item.payload.duration, ...item.result })),
             outputPath: production.legacyProjectSlug ? `projects/${production.legacyProjectSlug}/out/${production.legacyProjectSlug}_cinema.mp4` : null,
           },

@@ -10,7 +10,7 @@
 > | エンジン | model | 尺（固定） | 解像度 | 特記 |
 > |---------|-------|-----------|--------|------|
 > | Seedance 2 | `seedance_2_0` | **15 秒** | 〜4K（std） | image/video/audio_references、genre ヒント、ネイティブ音声 |
-> | Seedance 2.5 | `seedance_2_5` | **30 秒** | 〜720p | mode: t2v / omni_reference（参照あり時）、ネイティブ音声 |
+> | Seedance 2.5 | `seedance_2_5` | **30 秒** | 〜1080p | mode: t2v / omni_reference（参照あり時）、ネイティブ音声 |
 > | MiniMax H3 | `minimax_h3` | **15 秒** | 2K 固定 | image/video/audio_references。**音声生成なし（無音出力）** |
 >
 > カットごとの尺配分は **AI（Codex/Claude）に一任**。`single-generation` はエンジン固定尺、
@@ -41,6 +41,8 @@
    - **音声方針**: ネイティブ音声（generate_audio）、ナレーション有無、言語
    - **登場キャラクター**: UIで最大8人まで名前・役割・人物像を指定可能。指定がある場合は
      brief.md / meta.json の全員を固定要件とし、ストーリー都合で削除・統合・改名しない
+     - 任意のベース画像は `assets/character-references/` に原本保存し、人物ごとの
+       `referenceImagePath` をPhase 2の最優先アイデンティティ参照にする
    - **クレジット上限**: 既定 100
 2. 概算クレジット（キャラシート + singleは動画1本 / cinemaは全ショット）を見積り、brief.md に記載する。
 
@@ -59,7 +61,7 @@
 
 ---
 
-## Phase 2 — キャラクター（Codex ＝ デザイナー、Higgsfield ＝ 作画）
+## Phase 2 — キャラクター（Codex ＝ デザイナー、Codex Image2 ＝ 作画）
 
 **入力**: `brief.md`, `story.md`
 **出力**: `characters.md` + `assets/characters/` のキャラシート画像
@@ -72,14 +74,18 @@
 2. Claude がレビュー: 全キャラに **英語カノニカル記述ブロック** があるか、ストーリーの
    役割と矛盾がないかを確認。不足があれば差し戻すか Claude が補筆する。
 
-### 2b. キャラシート生成（Higgsfield）
+### 2b. キャラシート生成（Codex CLI / gpt-image-2）
 
-1. `get_workflow_instructions { workflow: "character-sheet" }` を呼び、その指示に従う。
-   プリセット: アニメ → anime/2D、実写 → photoreal-unretouched、3D → 3D-stylized。
-2. キャラごとにシートを生成（プロンプトにはカノニカル記述ブロックをそのまま使う）。
-3. job_id・URL を `characters.md` と台帳（ledger.md / ledger.json）に記録し、画像を
-   `assets/characters/<name>.png` にダウンロードする。
-4. **このシート画像が Phase 5 の `image_references` になる**（キャラ一貫性の要）。
+1. Codex CLI から imagegen スキルのCLIを使い、既定モデル `gpt-image-2` でキャラごとの
+   ラスタ画像を `assets/characters/<name>.png` へ生成する。プロンプトにはカノニカル記述
+   ブロックを一字一句そのまま使う。`meta.json` の該当キャラクターに `referenceImagePath` が
+   ある場合はその画像をeditの最優先参照にし、顔・髪・体格を別人へ変更しない。
+2. シート構図は全キャラ共通で16:9横長・均等3分割とし、左から「頭部と顔を意図的に出さない首下〜靴底の正面衣装全身」「後頭部〜靴底の背面全身」「顔・髪・顔周りの装飾を大きく見せる肩上3/4クローズアップ」の順に固定する。背景はシームレス中間グレー、照明は均一、文字・罫線・ロゴ・追加ポーズなし。同一人物・同一衣装の3表現以外は生成しない。
+3. 生成後にPNG形式・寸法・人物数・外見・衣装・口元に加え、上記3パネルの順序とフレーミングをローカルで検証する。失敗時も
+   **Higgsfield画像生成へフォールバックしない**。Codex Image2を再試行するかユーザーへ報告する。
+4. ローカル画像をHiggsfieldの `media_upload` で登録する。これは参照メディア登録であり
+   画像生成ではない。返った `media_id` とローカル保存先を `characters.md` と台帳へ記録する。
+5. **この `media_id` が Phase 5 の canonical role `image` になる**（キャラ一貫性の要）。
 
 ### 2c. キャラクター承認ゲート（必須）
 
@@ -107,13 +113,13 @@
 ## Phase 3 — 絵コンテ（Codex ＝ 絵コンテアーティスト）
 
 **入力**: `story.md`, `characters.md`, `brief.md`, `meta.json`, `cinema.json`（制作目標尺・Pacing・確認形式）
-**出力**: 全形式で `storyboard.md`、`image` / `both` では加えて `assets/frames/storyboard-sheet.svg`（または同名の png/webp/jpg）
+**出力**: 全形式で `storyboard.md`、`image` / `both` では加えて `assets/frames/storyboard-sheet.png`
 
 1. `references/codex-delegation.md` に従い、templates/codex-storyboard-prompt.md の
    `{{storyboard_mode}}` を meta.json の値で埋めて Codex を実行。Codex が全形式で
-   `storyboard.md` を書き、`image` / `both` では全シーンを1枚にまとめた**画付き**の
-   `assets/frames/storyboard-sheet.svg` も作る。画像は文字枠だけではなく、各カットの
-   背景・人物配置・ポーズ・主要アイテム・カメラ構図を描き、動きを矢印で示す。
+   `storyboard.md` を書き、`image` / `both` では Codex CLI の `gpt-image-2` で各カットの
+   ラスターフレームをローカル生成し、全シーンを1枚にまとめた**画付きPNG**
+   `assets/frames/storyboard-sheet.png` を作る。SVG・ベクター人物・Higgsfield画像生成は禁止。
 2. Claude がレビュー（差し戻し基準）:
    - **カット合計秒数が制作目標尺に一致**しているか（singleはエンジン尺に厳密一致、cinemaは±0.25秒）
    - cinema-productionではMontage Pacingの推奨ショット数・ショット尺レンジから意図なく外れていないか
@@ -146,15 +152,24 @@ cinema-productionでは各ショットを独立プロンプトへ翻訳し、UI/
 1. **master_prompt**: 冒頭にスタイル・トーン・カメラ全体方針 → 続けてカットごとに
    `Shot N (Xs): カメラ + 登場キャラ（名前で参照）+ 芝居 + 背景・照明` を時系列で列挙 →
    末尾にスタイルキーワード。
-   - キャラの外見の長文再記述はしない（image_references が担保）。ただし各キャラの
+   - キャラの外見の長文再記述はしない（canonical role `image` が担保）。ただし各キャラの
      識別子（例: "MIKA, the silver-haired girl in a red jacket"）は毎ショットで一貫させる
    - セリフ・効果音がある場合はショット行に `dialogue:` / `sfx:` として書く
      （ネイティブ音声生成が拾う）
-2. **refs**: characters.md のキャラシート job_id 一覧（role: `image_references`）
+2. **refs**: characters.md のローカルキャラシートを登録した media_id 一覧（canonical role: `image`）。
+   Marketingではさらに `assets/frames/cut-01.*` を `start_image`、商品原画像を
+   `image_references` として別々に登録する。第1カットに商品が写らなくても商品参照は必須。
 3. **params**: model（brief のエンジン）/ duration（15 or 30）/ aspect_ratio /
    resolution / generate_audio /（seedance_2_5 のみ）mode: omni_reference（参照あり時）/
    （seedance_2_0 のみ）genre ヒント
 4. ナレーション原稿を確定する（別撮り VO にする場合は Phase 5c で生成）。
+
+### 歌唱MVの場合
+
+- 完成音源をSeedanceへ渡すだけの方式は禁止。`assets/audio/` のマスターとボーカルステムを確定する。
+- `npm run mv:plan -- <slug> <master-audio> [vocal-stem]` を実行して `mv-plan.json` を作り、
+  全区間が30秒以下かつ0秒から曲末まで隙間なく連続していることを確認する。
+- 絵コンテには区間境界のカットアウェイまたはマッチカットを指定する。歌唱口元へのディゾルブは禁止。
 
 ---
 
@@ -173,20 +188,26 @@ Studio UI から開始した場合は、`cinemaExecutions` / `executionTasks` �
 0. **承認ゲート通過（必須・機械的に強制）**: `scripts/gate-phase5.sh <slug>` を実行し、
    `OK`（exit 0）を確認する。全キャラクター + 絵コンテが approved でないと通行証
    （`_ui/phase5-clearance.json`・有効 2 時間）が発行されず、`.claude/settings.json` の
-   PreToolUse フックが `generate_video` の実行自体をブロックする（`get_cost` は通る）。
+   PreToolUse フックが `generate_video` の実行自体をブロックする（`estimate_video_cost` は生成ツールではないため通る）。
    NG の場合は未承認項目を解消（承認依頼 or フィードバック反映の再生成）してから戻る。
-1. **コスト見積り**: 本番と同じパラメータに `get_cost: true` を付ける。cinema-productionでは
+1. **コスト見積り**: 本番と同じparamsを `estimate_video_cost` に渡す。cinema-productionでは
    **全ショット/全セグメントを個別見積りして合算** → クレジットガード判定（上限超過ならユーザー承認を待つ）。
 2. **動画生成**: single-generationは1回、cinema-productionは `cinema-plan.json` の順にショット/セグメントを生成する。
-   - medias: キャラシート job_id を `image_references` で渡す
+   - medias: キャラシートの media_id を `image_references` で渡す
+   - Marketing: `cut-01` を `start_image`、商品原画像を別の `image_references` で渡す。
+     `storyboard-sheet` は開始画像にしない。必須画像の解決失敗時は生成しない
    - `recovery_tool` が返ったら即座に呼ぶ / `adjustments` に従う
 3. **QC**: 結果を確認（キャラ一貫性・カット進行・尺・Camera Grammar・画面方向）。NG の場合は該当プロンプトの
    該当ショット行を修正して再生成（**再生成は 1 回まで。それ以上はユーザーに相談**）。
 4. **音声（必要時）**: ナレーションは音声モデルで別生成 → `assets/audio/vo.mp3`。
-   BGM を足す場合は generate_audio 系モデルで生成 → `assets/audio/bgm.mp3`。
+   BGM を足す場合はユーザー提供音源またはローカル制作音源を `assets/audio/bgm.*` へ保存する。
+   Higgsfieldの個別音声生成は使わない。
    ※ ネイティブ音声（SFX・環境音）は動画生成に含まれる。ナレーション中心の作品では
    競合を避けるため `generate_audio: false` も検討する。
 5. singleは `assets/clips/main.mp4`、cinemaは `assets/clips/shots/<order>-<shotId>-<segment>.mp4` に保存し、各生成を台帳に記録する。
+6. 歌唱MVではSeedance出力を歌唱演技素材として扱い、ボーカルステムの各30秒以下区間を
+   専用リップシンクモデルで動画化する。Seedanceの音声参照だけでQC合格にしてはならない。
+   専用リップシンクもHiggsfield上では動画生成なので、全区間をコスト見積り・承認・台帳記録する。
 
 ---
 
@@ -208,12 +229,16 @@ Transform、クロップ、音声、トランジションを非破壊で保存�
 2. VO/BGM がある場合: `which ffmpeg` を確認し、音声を合成する
    （音量: セリフ > ナレーション > BGM。BGM は -14〜-18dB 目安でダッキング）。
    ffmpeg がなければ素材一式と合成指示を納品する。
+   歌唱MVでは各リップシンク区間の音声を必ず破棄し、映像連結後にマスター音源を0秒から1回だけ
+   合成する。`render-final` の `masterAudioPath` を使い、区間音声の連結や音声クロスフェードは行わない。
 3. **QA チェックリスト**:
    - [ ] 尺が制作目標（singleは15/30秒、cinemaは15〜60秒）どおり
    - [ ] cinema-productionの納品キャンバスが設定解像度（1080p / 4K）どおり
    - [ ] カット進行が storyboard.md と一致
    - [ ] キャラの外見が全ショットで一貫
    - [ ] 音声と映像のタイミングが合っている
+   - [ ] 歌唱MVは30秒区間が隙間なく曲全体を覆い、マスター音源が1回だけ合成されている
+   - [ ] 歌唱MVは両唇音・破裂音の閉口と母音の開口を複数地点で目視確認済み
    - [ ] timeline.json のシーン合計尺と書き出し尺が一致
 4. 完成ファイルを SendUserFile で送り、消費クレジット合計・ledger の場所を報告する。
    UI 利用時は `out/` に置けば完成動画としてプレビューされる。

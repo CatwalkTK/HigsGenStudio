@@ -19,8 +19,8 @@ Un court métrage de 30 secondes (même visage et même tenue dans tous les plan
 
 ## Points forts
 
-- **Répartition multi-agents** : Claude réalise et écrit, Codex conçoit les personnages et les
-  storyboards, Higgsfield génère les images et la vidéo
+- **Répartition multi-agents** : Claude réalise et écrit, Codex CLI + gpt-image-2 crée localement
+  les images de personnages et les storyboards, et Higgsfield génère uniquement la vidéo
 - **Cohérence du personnage** : un bloc de description canonique en anglais et une feuille de
   personnage passée en référence conservent le même visage et la même tenue dans chaque plan
 - **Validation humaine obligatoire** : la génération vidéo est **bloquée physiquement par un hook**
@@ -38,8 +38,8 @@ Un court métrage de 30 secondes (même visage et même tenue dans tous les plan
 | Rôle | Responsable | Missions |
 |------|-------------|----------|
 | Réalisation, scénario, direction d'animation | **Claude Code** | Brief, récit, prompts de génération, orchestration et vérification |
-| Character designer, storyboardeur | **Codex CLI** | Documents de conception des personnages, storyboards (découpage) |
-| Moteur de génération | **Higgsfield MCP** | Feuilles de personnage, clips vidéo, musique et narration |
+| Character designer, storyboardeur | **Codex CLI + gpt-image-2** | Documents, feuilles de personnage et storyboards raster générés localement |
+| Moteur de génération vidéo | **Higgsfield MCP** | Clips vidéo utilisant les images de référence téléversées uniquement |
 
 Le flux s'inspire de la production multi-agents du service d'animation par IA **OiiOii**.
 OiiOii se limite à l'animé ; HIGSGEN couvre aussi la prise de vue réelle et la 3D.
@@ -48,10 +48,10 @@ OiiOii se limite à l'animé ; HIGSGEN couvre aussi la prise de vue réelle et l
 |--------------|---------------------|
 | 🎨 Directeur artistique | Claude (phase 0 — brief et style) |
 | 📝 Scénariste | Claude (phase 1 — récit) |
-| 🧑‍🎨 Character designer | Conception Codex → feuille de personnage Higgsfield (phase 2) |
-| 🎬 Constructeur de scènes (storyboard) | Codex (phase 3) |
+| 🧑‍🎨 Character designer | Conception Codex → feuille locale gpt-image-2 (phase 2) |
+| 🎬 Constructeur de scènes (storyboard) | Codex + gpt-image-2 local (phase 3) |
 | 🎥 Animateur | Prompts Claude → génération Higgsfield (phases 4-5) |
-| 🎵 Ingénieur du son | Génération audio Higgsfield (phase 5) |
+| 🎵 Ingénieur du son | Audio fourni/local + ffmpeg (phases 5-6) |
 | ✂️ Monteur | Claude + ffmpeg / interface timeline (phase 6) |
 | Gestion des ressources du personnage | Bloc de description canonique + référence à la feuille de personnage |
 
@@ -133,8 +133,8 @@ Demande de l'utilisateur
    │
 Phase 0  Brief (Claude / UI)          → brief.md       moteur (= durée), style, format d'image
 Phase 1  Récit (Claude)               → story.md       pitch, synopsis, liste des scènes
-Phase 2  Personnages (Codex→HF)       → characters.md  fiche + feuille de personnage ⟹ 【VALIDATION】
-Phase 3  Storyboard (Codex)           → storyboard.md  découpage (total = durée du moteur) ⟹ 【VALIDATION】
+Phase 2  Personnages (Codex/Image2)   → characters.md  fiche + feuille locale ⟹ 【VALIDATION】
+Phase 3  Storyboard (Codex/Image2)    → storyboard.md + feuille PNG locale ⟹ 【VALIDATION】
 Phase 4  Prompts de plans (Claude)    → shotlist.md    un prompt maître multi-plans
 Phase 5  Génération (Higgsfield MCP)  → assets/clips/  génération unique avec la feuille en référence
 Phase 6  Montage (timeline / ffmpeg)  → out/           mixage audio, ajustements, contrôle qualité
@@ -165,8 +165,8 @@ Phase 6  Montage (timeline / ffmpeg)  → out/           mixage audio, ajustemen
 ### Démarrage
 
 ```bash
-git clone https://github.com/CatwalkTK/HigsGenStudioEnterprise.git
-cd HigsGenStudioEnterprise
+git clone https://github.com/CatwalkTK/HigsGenSutudio.git
+cd HigsGenSutudio
 node ui/server.mjs        # → http://localhost:4649
 ```
 

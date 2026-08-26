@@ -9,16 +9,16 @@
 | model | seedance_2_0（15秒） / seedance_2_5（30秒） / minimax_h3（15秒・2K） ← brief.md のエンジン |
 | duration | 15 / 30 / 15 |
 | aspect_ratio | {{ar}} |
-| resolution | 2.0: 720p〜4k / 2.5: 480p・720p / H3: "2K" 固定 |
+| resolution | 2.0: 720p〜4k / 2.5: 480p・720p・1080p / H3: "2K" 固定 |
 | generate_audio | true / false（brief.md の音声方針）。**minimax_h3 は非対応（無音）→ 別撮り** |
 | mode（2.5 のみ） | omni_reference（参照画像あり時）/ t2v |
 | genre（2.0 のみ） | auto / action / comedy / drama / ... |
 
-## refs（medias に渡す参照。role: image_references）
+## refs（medias に渡す参照。role: image）
 
-| キャラ | job_id / media_id |
+| キャラ | media_id（ローカル静止画をmedia_uploadしたID） |
 |--------|-------------------|
-| {{name}} | {{job_id}} |
+| {{name}} | {{media_id}} |
 
 ## master_prompt
 
@@ -34,7 +34,7 @@ Shot 3 ({{X}}s): ...
 
 <!-- 記入ルール:
   - Shot の秒数合計 = duration に厳密一致
-  - キャラの外見長文は書かない（image_references が担保）。識別子は毎ショット同一表記
+  - キャラの外見長文は書かない（canonical role `image` が担保）。識別子は毎ショット同一表記
   - 1 ショット 1 アクション。「開始 → 終了」がひとつの動きでつながること
   - セリフ/SE はネイティブ音声が拾えるよう dialogue: / sfx: で明記 -->
 
@@ -57,3 +57,12 @@ Shot 3 ({{X}}s): ...
 ```
 {{雰囲気・テンポ・楽器・尺}}
 ```
+
+## 歌唱MVの場合のみ
+
+- **mv-plan**: `mv-plan.json`
+- **master audio**: `assets/audio/{{master}}`（最終工程で0秒から1回だけ合成）
+- **vocal stem**: `assets/audio/{{vocals}}`（専用リップシンク入力専用）
+- **Seedance audio reference**: リズム・歌唱演技参照のみ。リップシンク済み判定は禁止
+- **boundary visual**: カットアウェイ / 口形の合うマッチカット（口元ディゾルブ禁止）
+- **segment audio**: 全破棄

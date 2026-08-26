@@ -18,8 +18,8 @@ A 30-second short film (same face and outfit in every shot, with spoken dialogue
 
 ## Highlights
 
-- **Multi-agent division of labour**: Claude directs and writes, Codex designs characters and
-  storyboards, Higgsfield generates images and video
+- **Multi-agent division of labour**: Claude directs and writes, Codex CLI + gpt-image-2 creates
+  character stills and storyboards locally, and Higgsfield generates video only
 - **Character consistency**: an English canonical description block plus a character-sheet image
   passed as a reference keeps the same face and wardrobe across every shot
 - **Human approval gates**: video generation is **physically blocked by a hook** until the user
@@ -36,8 +36,8 @@ A 30-second short film (same face and outfit in every shot, with spoken dialogue
 | Role | Owner | Responsibilities |
 |------|-------|------------------|
 | Director, screenwriter, animation lead | **Claude Code** | Brief, story, generation prompts, orchestration and verification |
-| Character designer, storyboard artist | **Codex CLI** | Character design documents, storyboards (shot breakdown) |
-| Generation engine | **Higgsfield MCP** | Character sheets, video clips, music and narration |
+| Character designer, storyboard artist | **Codex CLI + gpt-image-2** | Character documents, local character sheets and raster storyboards |
+| Video generation engine | **Higgsfield MCP** | Video clips using uploaded still-image references only |
 
 The workflow is modelled on the multi-agent production flow of the AI anime service **OiiOii**.
 OiiOii focuses on anime; HIGSGEN also covers live-action and 3D.
@@ -46,10 +46,10 @@ OiiOii focuses on anime; HIGSGEN also covers live-action and 3D.
 |--------------|---------------|
 | 🎨 Art director | Claude (Phase 0 — brief and style) |
 | 📝 Screenwriter | Claude (Phase 1 — story) |
-| 🧑‍🎨 Character designer | Codex design → Higgsfield character sheet (Phase 2) |
-| 🎬 Scene builder (storyboard) | Codex (Phase 3) |
+| 🧑‍🎨 Character designer | Codex design → local gpt-image-2 sheet (Phase 2) |
+| 🎬 Scene builder (storyboard) | Codex + local gpt-image-2 (Phase 3) |
 | 🎥 Animator | Claude prompts → Higgsfield generation (Phase 4-5) |
-| 🎵 Sound engineer | Higgsfield audio generation (Phase 5) |
+| 🎵 Sound engineer | User-provided/local audio + ffmpeg (Phase 5-6) |
 | ✂️ Editor | Claude + ffmpeg / timeline UI (Phase 6) |
 | Character asset management | Canonical description block + character-sheet reference |
 
@@ -132,8 +132,8 @@ User request
    │
 Phase 0  Brief (Claude / UI)         → brief.md       engine (= runtime), style, aspect ratio
 Phase 1  Story (Claude)              → story.md       logline, synopsis, scene list
-Phase 2  Characters (Codex→HF)       → characters.md  design doc + character sheet ⟹ 【APPROVAL】
-Phase 3  Storyboard (Codex)          → storyboard.md  shot breakdown (sums to engine runtime) ⟹ 【APPROVAL】
+Phase 2  Characters (Codex/Image2)   → characters.md  design doc + local character sheet ⟹ 【APPROVAL】
+Phase 3  Storyboard (Codex/Image2)   → storyboard.md + local PNG sheet ⟹ 【APPROVAL】
 Phase 4  Shot prompts (Claude)       → shotlist.md    one multi-shot master prompt
 Phase 5  Generation (Higgsfield MCP) → assets/clips/  single generation with sheet as reference
 Phase 6  Edit (timeline UI / ffmpeg) → out/           audio mix, cut adjustments, QA
@@ -164,8 +164,8 @@ Phase 6  Edit (timeline UI / ffmpeg) → out/           audio mix, cut adjustmen
 ### Getting started
 
 ```bash
-git clone https://github.com/CatwalkTK/HigsGenStudioEnterprise.git
-cd HigsGenStudioEnterprise
+git clone https://github.com/CatwalkTK/HigsGenSutudio.git
+cd HigsGenSutudio
 node ui/server.mjs        # → http://localhost:4649
 ```
 

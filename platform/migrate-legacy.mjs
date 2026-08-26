@@ -3,6 +3,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { entity, upsert } from './state.mjs';
 import { normalizeCinemaConfig, normalizeSceneCinema } from './cinema.mjs';
+import { normalizeVoiceConsistency } from './voice-consistency.mjs';
 
 const legacyId = (kind, ...parts) => {
   const digest = createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 24);
@@ -32,13 +33,24 @@ const listMedia = async (dir, relativeDir, extensions) => {
 };
 
 const inferAssetKind = (relative = '') => {
+  if (relative.includes('/character-references/')) return 'character-reference';
   if (relative.includes('/characters/')) return 'character';
   if (relative.includes('/frames/')) return 'storyboard';
   if (relative.includes('/backgrounds/')) return 'background';
   if (relative.includes('/props/')) return 'prop';
+  if (relative.includes('/singers/')) return 'singer';
+  if (relative.includes('/voice-references/')) return 'voice-reference';
   if (relative.includes('/audio/')) return 'audio';
   if (relative.includes('/clips/') || relative.includes('/videos/') || relative.startsWith('out/')) return 'video';
   return 'file';
+};
+
+const projectStorageKey = (slug, relative) => {
+  const source = String(relative ?? '').replaceAll('\\', '/').trim();
+  if (!source || path.posix.isAbsolute(source)) return null;
+  const normalized = path.posix.normalize(source).replace(/^\.\//, '');
+  if (!normalized || normalized === '..' || normalized.startsWith('../')) return null;
+  return `projects/${slug}/${normalized}`;
 };
 
 export class LegacyProjectImporter {
@@ -68,22 +80,33 @@ export class LegacyProjectImporter {
     const manifest = await readJson(path.join(dir, '_ui', 'assets.json'), []);
     const ledger = await readJson(path.join(dir, 'ledger.json'), []);
     const cinemaSource = await readJson(path.join(dir, 'cinema.json'), {});
+    const voiceSource = await readJson(path.join(dir, '_ui', 'voice-consistency.json'), {});
     const discovered = (await Promise.all([
       listMedia(dir, 'assets/characters', ['.png', '.jpg', '.jpeg', '.webp']),
+      listMedia(dir, 'assets/character-references', ['.png', '.jpg', '.jpeg', '.webp']),
       listMedia(dir, 'assets/frames', ['.png', '.jpg', '.jpeg', '.webp', '.svg']),
       listMedia(dir, 'assets/clips', ['.mp4', '.mov', '.webm']),
       listMedia(dir, 'assets/backgrounds', ['.png', '.jpg', '.jpeg', '.webp']),
       listMedia(dir, 'assets/props', ['.png', '.jpg', '.jpeg', '.webp']),
+      listMedia(dir, 'assets/singers', ['.png', '.jpg', '.jpeg', '.webp']),
       listMedia(dir, 'assets/videos', ['.mp4', '.mov', '.m4v', '.webm']),
-      listMedia(dir, 'assets/audio', ['.mp3', '.wav']),
+      listMedia(dir, 'assets/audio', ['.mp3', '.wav', '.m4a', '.aac', '.flac']),
+      listMedia(dir, 'assets/voice-references', ['.mp3', '.wav', '.m4a', '.aac', '.flac']),
       listMedia(dir, 'out', ['.mp4', '.mov', '.webm']),
     ])).flat();
+    const storyboardStartImage = discovered
+      .filter((item) => item.path.startsWith('assets/frames/') && !path.basename(item.path).startsWith('._') && !/^storyboard-sheet\./i.test(path.basename(item.path)))
+      .sort((left, right) => left.path.localeCompare(right.path, 'en', { numeric: true }))[0] ?? null;
+    const requiresStoryboardStartImage = Boolean(meta.marketingCampaignId) && ['image', 'both'].includes(meta.storyboardMode);
     const productionId = legacyId('production', slug);
     const sequenceId = legacyId('sequence', slug, 'primary');
     const managedBy = 'legacy-project-import';
-    const cinema = normalizeCinemaConfig(cinemaSource, {
-      targetDuration: meta.duration ?? timeline.duration ?? 30,
+    const marketingSingle = Boolean(meta.marketingCampaignId);
+    const cinema = normalizeCinemaConfig(marketingSingle ? { ...cinemaSource, mode: 'single-generation' } : cinemaSource, {
+      targetDuration: meta.targetDuration ?? meta.duration ?? timeline.duration ?? 30,
       defaultModelAdapter: meta.engine ?? 'auto',
+      minTargetDuration: meta.musicVideo === true ? 1 : marketingSingle ? 4 : 15,
+      maxTargetDuration: meta.musicVideo === true ? 3600 : marketingSingle ? 30 : 60,
     });
 
     return this.service.store.transaction((state) => {
@@ -94,7 +117,32 @@ export class LegacyProjectImporter {
         style: meta.style ?? null,
         targetDuration: cinema.targetDuration,
         legacyProjectSlug: slug,
-        metadata: { engine: meta.engine ?? null, model: meta.model ?? null, aspect: meta.aspect ?? null, creditLimit: Number(meta.creditLimit ?? 100), sourcePath: `projects/${slug}`, cinema },
+        metadata: {
+          engine: meta.engine ?? null,
+          model: meta.model ?? null,
+          aspect: meta.aspect ?? null,
+          nativeAudio: meta.nativeAudio !== false,
+          genre: meta.genre ?? 'auto',
+          bitrateMode: meta.bitrateMode ?? 'standard',
+          characters: Array.isArray(meta.characters) ? structuredClone(meta.characters) : [],
+          voiceConsistency: normalizeVoiceConsistency(voiceSource, { characters: meta.characters ?? [] }),
+          creditLimit: Number(meta.creditLimit ?? 100),
+          sourcePath: `projects/${slug}`,
+          cinema,
+          marketingCampaignId: meta.marketingCampaignId ?? null,
+          marketingVariantId: meta.marketingVariantId ?? null,
+          productImagePath: projectStorageKey(slug, meta.productImagePath),
+          storyboardStartImagePath: storyboardStartImage
+            ? projectStorageKey(slug, storyboardStartImage.path)
+            : requiresStoryboardStartImage ? projectStorageKey(slug, 'assets/frames/cut-01.png') : null,
+          musicVideo: meta.musicVideo === true,
+          masterAudioPath: meta.masterAudioPath ? `projects/${slug}/${meta.masterAudioPath}` : null,
+          vocalStemPath: meta.vocalStemPath ? `projects/${slug}/${meta.vocalStemPath}` : null,
+          singerImagePath: meta.singerImagePath ? `projects/${slug}/${meta.singerImagePath}` : null,
+          mvCostume: meta.mvCostume ?? '',
+          mvStage: meta.mvStage ?? '',
+          mvDirection: meta.mvDirection ?? '',
+        },
         managedBy,
       }));
 

@@ -13,8 +13,9 @@ class ModelAdapter {
       model: this.engine.model,
       label: this.engine.label,
       capabilities: {
+        minDuration: 4,
         maxDuration: this.engine.duration,
-        fixedDuration: this.engine.duration,
+        fixedDuration: null,
         nativeAudio: this.engine.nativeAudio,
         references: true,
         singleGeneration: true,
@@ -28,7 +29,7 @@ class ModelAdapter {
     return {
       adapterId: this.id,
       model: this.engine.model,
-      duration: this.engine.duration,
+      duration: Number(input.duration ?? this.engine.duration),
       estimatedCredits: this.engine.estCost,
       requiresLiveQuote: !this.engine.virtual,
       dialogue: Boolean(input.dialogue),
@@ -42,12 +43,17 @@ class ModelAdapter {
       operation: 'generate_video',
       request: {
         model: this.engine.model,
-        duration: this.engine.duration,
+        duration: Number(input.duration ?? this.engine.duration),
         prompt: String(input.prompt ?? ''),
+        aspect_ratio: String(input.aspectRatio ?? 'auto'),
+        ...(input.resolution ? { resolution: String(input.resolution) } : {}),
+        ...(input.mode ? { mode: String(input.mode) } : {}),
+        ...(input.genre && this.engine.model === 'seedance_2_0' ? { genre: String(input.genre) } : {}),
+        ...(input.bitrateMode ? { bitrate_mode: String(input.bitrateMode) } : {}),
         generate_audio: this.engine.nativeAudio ? input.generateAudio !== false : false,
         medias: Array.isArray(input.medias) ? input.medias : [],
       },
-      guard: { get_cost: true, use_unlim: false },
+      guard: { operation: 'estimate_video_cost', use_unlim: false },
     };
   }
 }

@@ -3,17 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HIGSGEN Cinema Studio — AI Native Video Editor</title>
+  <title>HIGSGEN Marketing Studio — Shorts Growth & Editor</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22><rect width=%2264%22 height=%2264%22 rx=%2216%22 fill=%22%236f8cff%22/><text x=%2232%22 y=%2244%22 text-anchor=%22middle%22 font-size=%2236%22 fill=%22white%22>H</text></svg>">
   <link rel="stylesheet" href="/style.css">
 </head>
-<body class="mode-editor">
+<body class="mode-marketing">
   <header class="topbar">
-    <div class="brand"><span class="brand-mark">H</span><strong>HIGSGEN</strong><span>Cinema Studio</span></div>
+    <div class="brand"><span class="brand-mark">H</span><strong>HIGSGEN</strong><span>Marketing Studio</span></div>
     <select id="project-select" class="project-select" title="プロジェクト切替"></select>
     <div class="mode-switch" role="group" aria-label="ワークスペース">
-      <button class="mode-btn" data-mode="director">監督</button>
-      <button class="mode-btn active" data-mode="editor">編集</button>
+      <button class="mode-btn active" data-mode="marketing">Marketing</button>
+      <button class="mode-btn" data-mode="growth">Growth</button>
+      <button class="mode-btn" data-mode="editor">編集</button>
     </div>
     <div class="history-controls">
       <button id="btn-undo" class="icon-btn" title="元に戻す ⌘Z" disabled>↶</button>
@@ -64,13 +65,15 @@
       <div class="panel-tabs" id="right-tabs">
         <button class="panel-tab active" data-tab="inspector">Inspector</button>
         <button class="panel-tab" data-tab="cinema">Cinema</button>
-        <button class="panel-tab" data-tab="ai">AI Director</button>
-        <button class="panel-tab" data-tab="review">Review</button>
+        <button class="panel-tab" data-tab="ai">AI編集</button>
+        <button class="panel-tab" data-tab="voice">Voice</button>
+        <button class="panel-tab" data-tab="review">制作フロー</button>
       </div>
       <div id="right-body" class="panel-body"></div>
     </aside>
 
-    <section id="director-stage" class="director-stage panel" hidden></section>
+    <section id="marketing-stage" class="marketing-stage panel" hidden></section>
+    <section id="growth-stage" class="growth-stage panel" hidden></section>
 
     <section id="timeline" class="timeline panel">
       <div class="timeline-head">
