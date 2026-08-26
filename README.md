@@ -1,4 +1,4 @@
-# 🎬 HIGSGEN Studio Enterprise
+# 🎬 HIGSGEN Studio
 
 **日本語** · [English](README.en.md) · [Français](README.fr.md)
 
@@ -8,6 +8,10 @@ Codex CLI + gpt-image-2が静止画、Higgsfieldが動画、ffmpegが最終編�
 
 > [!IMPORTANT]
 > **Higgsfieldを新規契約・登録する場合は、必ず[こちらの専用リンク](https://higgsfield.ai?fpr=takafumi44)からお申し込みください。**
+
+> [!NOTE]
+> このリポジトリは **HIGSGEN Studio Standard** です。組織導入、専用環境、個別開発、運用支援を含む
+> **Enterprise版**については、[合同会社BranBitシステム](https://dowgaa.com/)へお問い合わせください。
 
 ## このシステムについて
 
@@ -222,7 +226,7 @@ macOSでは [start-higsgen.command](start-higsgen.command) をダブルクリッ
 [stop-higsgen.command](stop-higsgen.command) で安全に停止できます。初回は生成実行コンソールの
 「Higgsfieldにログイン」でOAuthを完了し、必要なら請求ワークスペースを選択してください。
 
-### Enterprise P0–P3 コントロールプレーン
+### 制作コントロールプレーン
 
 現行の `projects/<slug>` 形式を保ったまま、起動時に次の Production Graph へ冪等同期します。
 

@@ -1,35 +1,51 @@
-# 🎬 HIGSGEN Studio Enterprise
+# 🎬 HIGSGEN Studio
 
 [日本語](README.md) · [English](README.en.md) · **Français**
 
-Un pipeline multi-agents — Claude Code + Codex CLI + Higgsfield MCP — qui transforme une demande
-en une phrase en **vidéo narrative au personnage cohérent** (animé, prise de vue réelle ou 3D).
-Il est livré avec une interface de montage vidéo façon Final Cut et un panneau qui visualise
-le travail de l'IA en temps réel.
+Un studio marketing IA local qui transforme des images produit ou des notes créatives en
+**publicités verticales, vidéos narratives et clips musicaux chantés**, de la conception et du
+storyboard jusqu'à la génération, au montage et à l'export. Claude Code dirige la production,
+Codex CLI + gpt-image-2 crée les images fixes, Higgsfield génère la vidéo et ffmpeg finalise le montage.
 
-```
-« Fais une vidéo sur une femme d'une vingtaine d'années en voyage solo à Okinawa, avec des dialogues »
-        ↓
-Brief → Récit → Conception du personnage → Storyboard → Prompts → Génération → Montage
-        ↓
-Un court métrage de 30 secondes (même visage et même tenue dans tous les plans, dialogues parlés)
+> [!IMPORTANT]
+> **Pour toute nouvelle inscription ou souscription à Higgsfield, utilisez obligatoirement
+> [ce lien dédié](https://higgsfield.ai?fpr=takafumi44).**
+
+> [!NOTE]
+> Ce dépôt contient **HIGSGEN Studio Standard**. Pour l'édition **Enterprise** — déploiement à
+> l'échelle d'une organisation, environnement dédié, développement spécifique et support
+> opérationnel — contactez [BranBit System LLC](https://dowgaa.com/).
+
+## À propos du système
+
+HIGSGEN n'est pas un simple écran de prompt. Il conserve les étapes de production, validations,
+ressources et états d'exécution. Produit, interprètes, récit et storyboard restent liés au même
+projet. Pendant le travail de l'IA, l'interface affiche l'activité et le temps écoulé ; en cas
+d'échec, la raison et le point de reprise sont conservés.
+
+| Espace | Usage |
+|--------|-------|
+| **Marketing** | Créer des concepts publicitaires et des productions depuis une image produit, une promesse, un canal, une durée et un avatar enregistré |
+| **Growth** | Analyser des CSV TikTok / YouTube Shorts et proposer les formats gagnants, les améliorations et les sept prochaines vidéos |
+| **Montage** | Gérer les validations, la génération Higgsfield, la timeline, les montages IA et l'export |
+
+```text
+Enregistrer produit et casting → Choisir un concept → Brief → Récit → Personnages → Storyboard
+                                               → Préparation → Vidéo Higgsfield → Montage et export
 ```
 
 ---
 
 ## Points forts
 
-- **Répartition multi-agents** : Claude réalise et écrit, Codex CLI + gpt-image-2 crée localement
-  les images de personnages et les storyboards, et Higgsfield génère uniquement la vidéo
-- **Cohérence du personnage** : un bloc de description canonique en anglais et une feuille de
-  personnage passée en référence conservent le même visage et la même tenue dans chaque plan
-- **Validation humaine obligatoire** : la génération vidéo est **bloquée physiquement par un hook**
-  tant que l'utilisateur n'a pas validé les personnages et le storyboard
-- **Garde-fou de crédits** : chaque génération est chiffrée au préalable ; tout dépassement du
-  plafond du projet exige une confirmation explicite
-- **Traçabilité complète** : identifiant de tâche, modèle, **prompt intégral** et crédits consommés
-  sont consignés pour chaque génération
-- **Animé comme prise de vue réelle** : le brief permet de choisir animé / photoréaliste / 3D stylisé
+- **Marketing Studio** : répartir plusieurs plans sur une durée configurable de 4 à 30 secondes et générer une seule vidéo
+- **Cohérence du produit** : envoyer la première image individuelle du storyboard comme `start_image` et l'original du produit séparément dans `image_references`
+- **Avatars enregistrés** : réutiliser un Cast ou enregistrer un portrait, puis produire une feuille de personnage cohérente en trois panneaux
+- **Flux de validation** : valider brief, récit, personnages et storyboard dans l'ordre ; toute génération non validée est bloquée
+- **État d'exécution visible** : afficher activité IA, heure de départ, temps écoulé et identifiant de tâche avec actualisation automatique
+- **Exécution durable et protection des crédits** : conserver tâches, estimations réelles, limites, reprises, annulations et registre
+- **Analyse Growth** : convertir les performances TikTok / YouTube Shorts en sept briefs, hooks, durées et plans de test
+- **Clips musicaux chantés** : synchroniser les lèvres sur des segments continus de 30 secondes maximum et multiplexer le master audio une seule fois
 
 ---
 
@@ -37,23 +53,10 @@ Un court métrage de 30 secondes (même visage et même tenue dans tous les plan
 
 | Rôle | Responsable | Missions |
 |------|-------------|----------|
-| Réalisation, scénario, direction d'animation | **Claude Code** | Brief, récit, prompts de génération, orchestration et vérification |
-| Character designer, storyboardeur | **Codex CLI + gpt-image-2** | Documents, feuilles de personnage et storyboards raster générés localement |
-| Moteur de génération vidéo | **Higgsfield MCP** | Clips vidéo utilisant les images de référence téléversées uniquement |
-
-Le flux s'inspire de la production multi-agents du service d'animation par IA **OiiOii**.
-OiiOii se limite à l'animé ; HIGSGEN couvre aussi la prise de vue réelle et la 3D.
-
-| Agent OiiOii | Responsable HIGSGEN |
-|--------------|---------------------|
-| 🎨 Directeur artistique | Claude (phase 0 — brief et style) |
-| 📝 Scénariste | Claude (phase 1 — récit) |
-| 🧑‍🎨 Character designer | Conception Codex → feuille locale gpt-image-2 (phase 2) |
-| 🎬 Constructeur de scènes (storyboard) | Codex + gpt-image-2 local (phase 3) |
-| 🎥 Animateur | Prompts Claude → génération Higgsfield (phases 4-5) |
-| 🎵 Ingénieur du son | Audio fourni/local + ffmpeg (phases 5-6) |
-| ✂️ Monteur | Claude + ffmpeg / interface timeline (phase 6) |
-| Gestion des ressources du personnage | Bloc de description canonique + référence à la feuille de personnage |
+| Réalisation, scénario, prompts | **Claude Code** | Brief, récit, décisions de production, revue et contrôle du flux |
+| Personnages et storyboards | **Codex CLI + gpt-image-2** | Images raster locales donnant priorité à la source enregistrée |
+| Génération vidéo | **Higgsfield MCP** | Vidéo uniquement, avec références de départ, produit, Cast, Location et audio |
+| Montage et audio | **ffmpeg / workers locaux** | Assemblage, remplacement audio, transformations et export |
 
 ---
 
@@ -100,11 +103,45 @@ Une disposition de montage non linéaire façon Final Cut.
 └────────────────────────────────────────────────────────┘
 ```
 
+### Marketing
+
+Saisissez une image produit, un nom, une promesse, un canal, un format publicitaire, une durée et
+un interprète pour créer plusieurs concepts. Un avatar enregistré conserve le même Cast dans la
+production. « Nouveau » efface le formulaire et les médias courants sans supprimer les campagnes
+enregistrées ; chaque campagne inutile peut être supprimée depuis sa carte.
+
+Une production Marketing conserve tous les plans dans la durée choisie au lieu de générer une
+vidéo distincte toutes les quatre secondes. `assets/frames/cut-01.png` sert d'image de départ et
+l'original du produit reste une référence séparée. Si l'un manque, le traitement s'arrête avant
+l'estimation réelle ou toute génération payante.
+
+### Growth
+
+Importez un CSV TikTok ou YouTube Shorts pour normaliser vues, taux de complétion, engagement,
+croissance des abonnés et durée efficace. L'analyse produit les sept prochains concepts et leurs indicateurs de test.
+
 ### Espace Réalisateur
-Un parcours centré sur la validation : brief, récit, personnages, storyboard, génération et livraison.
-Les personnages et le storyboard sont comparés et validés dans leur contexte.
+
+Validez dans l'ordre le brief, le récit, les personnages et le storyboard. Chaque validation crée
+uniquement le livrable suivant, puis s'arrête pour revue. Jusqu'à huit personnages peuvent être
+configurés ; chacun doit être validé avant le storyboard ou la vidéo.
+
+Pour un storyboard illustré, Codex enregistre chaque plan dans `assets/frames/cut-NN.png` et crée
+aussi `storyboard-sheet.png`. En Marketing, la validation reste bloquée tant que les images
+individuelles, notamment `cut-01.png` utilisée pour la vidéo, ne sont pas présentes.
+
+Pendant l'exécution d'un worker IA, l'en-tête et l'étape active affichent « IA active », l'heure de
+départ, le temps écoulé et l'identifiant de tâche. L'état est actualisé toutes les 3,5 secondes.
+
+### Clips musicaux chantés
+
+Enregistrez le master audio, l'image du chanteur, la tenue, le lieu et la direction visuelle. Les
+morceaux longs sont divisés en segments continus de 30 secondes maximum pour la synchronisation
+labiale sur la piste vocale. L'audio des segments est supprimé, puis le master inchangé est multiplexé
+une seule fois depuis zéro.
 
 ### Espace Montage
+
 - **Gauche** : médias, scènes, personnages et historique avec prompts complets
 - **Centre** : moniteur, zones de sécurité, grille, transport et timecode
 - **Droite** : `Inspector / AI Director / Review`
@@ -118,11 +155,15 @@ Le storyboard devient un `timeline.json v2` non destructif ; l'ancien `edits.jso
 | **Outils** | Select, Ripple, Roll, Blade, Slip, magnétisme, marqueurs et Undo/Redo |
 | **Transform** | Position, échelle, rotation, opacité et recadrage sur quatre côtés |
 | **Audio** | Forme d'onde, volume, panoramique, fondus, sourdine, séparation et demande de stems IA |
-| **Montage IA** | Extension/régénération de scène, contrôle de continuité, reframe et régénération des dialogues |
+| **Bibliothèque de ressources** | Affecter arrière-plans, accessoires et vidéos existantes à chaque scène |
+| **Montage IA** | Tâches durables d'extension/régénération, continuité, séparation de stems, reframe et dialogues |
+| **Contrôle Cinema** | Jusqu'à 60 secondes / 4K, rythme de montage, caméra, objectifs, verrous de continuité, Cast/Location partagés et modèles par plan |
+| **Console de génération** | Validations, estimations réelles, progression, prompts, historique, autorisation de dépassement et annulation |
 | **Export** | Transform, recadrage, retiming et audio appliqués par ffmpeg vers `out/<slug>_edit.mp4` |
 
-Les demandes IA sont enregistrées dans `_ui/ai-requests.json` et exécutées par un agent HIGSGEN connecté au MCP,
-sous contrôle des validations et des crédits.
+Les demandes IA sont enregistrées dans `_ui/ai-requests.json` et le Production Graph. Des workers
+durables les exécutent sous contrôle des validations et des crédits, puis n'appliquent que les
+résultats disposant d'un fichier et d'une preuve de registre vérifiés.
 
 ---
 
@@ -144,11 +185,14 @@ Phase 6  Montage (timeline / ffmpeg)  → out/           mixage audio, ajustemen
 
 | Dispositif | Description |
 |------------|-------------|
-| **Porte de validation** | Tant que les personnages et le storyboard ne sont pas validés, un hook PreToolUse bloque `generate_video` avec le code de sortie 2 (seules les estimations `get_cost` passent) |
-| **Garde-fou de crédits** | Chaque génération est chiffrée via `get_cost` ; tout dépassement du plafond exige une confirmation |
+| **Porte de validation** | Tant que les personnages et le storyboard ne sont pas validés, un hook PreToolUse bloque `generate_video` avec le code de sortie 2 ; les estimations restent autorisées |
+| **Garde des images fixes** | `generate_image` de Higgsfield est toujours bloqué ; Codex CLI + `gpt-image-2` crée les images localement |
+| **Garde-fou de crédits** | Chaque génération reçoit une estimation réelle avant soumission ; tout dépassement exige une autorisation explicite |
 | **Registre de génération** | Chaque tâche est consignée dans `ledger.md` (lisible) et `ledger.json` (pour l'interface, prompts intégraux) |
 | **Cohérence du personnage** | Le bloc de description canonique est réutilisé mot pour mot et la feuille est passée via `image_references` |
+| **Cohérence du produit** | La première image validée du storyboard est fixée comme image de départ et l'original du produit comme référence séparée |
 | **Vérification préalable** | Les résultats sont contrôlés (URL ou fichier ouvert) avant toute annonce d'achèvement |
+| **Exécution durable** | Les tâches survivent au redémarrage ; la fin est refusée sans identifiant, preuve de registre et vidéo locale |
 
 ---
 
@@ -156,21 +200,26 @@ Phase 6  Montage (timeline / ffmpeg)  → out/           mixage audio, ajustemen
 
 ### Prérequis
 
-- **Node.js 18+** — serveur de l'interface (aucune dépendance externe)
-- **Claude Code** — exécute le pipeline
-- **Higgsfield MCP** — connecté à Claude Code (crédits nécessaires)
-- **Codex CLI** (`codex`) — facultatif ; Claude prend le relais s'il est indisponible
-- **ffmpeg / ffprobe** — montage timeline, export et séparation audio
+- **Node.js 18+** — serveur UI et client officiel Higgsfield CLI/MCP
+- **Claude Code** — orchestration de la production
+- **Compte Higgsfield** — connexion OAuth depuis Studio ; des crédits sont nécessaires
+- **Codex CLI** (`codex`) — requis pour générer les images de personnages et de storyboard
+- **ffmpeg / ffprobe** — montage timeline, export et traitement audio
 
 ### Démarrage
 
 ```bash
 git clone https://github.com/CatwalkTK/HigsGenSutudio.git
 cd HigsGenSutudio
-node ui/server.mjs        # → http://localhost:4649
+npm install
+npm start                 # → http://localhost:4649
 ```
 
-### Plan de contrôle Enterprise et déploiement
+Sous macOS, double-cliquez sur [start-higsgen.command](start-higsgen.command) pour démarrer et sur
+[stop-higsgen.command](stop-higsgen.command) pour arrêter proprement. Au premier lancement,
+utilisez « Connexion à Higgsfield » dans la console de génération pour terminer OAuth.
+
+### Plan de contrôle de production et déploiement
 
 Le plan de contrôle conserve Organization → Workspace → Production → Sequence → Scene → Shot → Take,
 ainsi que les assets, validations et tâches durables. Le développement local utilise un état JSON atomique.
@@ -199,12 +248,11 @@ FFmpeg et Chromium. Les statistiques par organisation sont exposées par
 
 ### Option 1 — depuis l'interface (recommandé)
 
-1. Lancez `node ui/server.mjs` et ouvrez http://localhost:4649
-2. Cliquez sur « ＋Nouveau » et renseignez la demande, le moteur, le style et la présence de dialogues
-3. Copiez la consigne affichée dans Claude Code — le pipeline démarre à la phase 1
-4. Lorsque les personnages et le storyboard apparaissent, **validez-les** dans l'interface
-   (ou renvoyez-les avec vos remarques)
-5. Une fois tout validé : génération de la vidéo, montage sur la timeline, export
+1. Lancez `npm start`, ouvrez http://localhost:4649 et connectez-vous à Higgsfield
+2. Dans Marketing, choisissez « Nouveau », configurez produit, promesse, durée et interprète, puis convertissez un concept en production
+3. Dans l'espace Réalisateur, validez dans l'ordre brief, récit, personnages et storyboard
+4. Dans la console, vérifiez l'estimation réelle et le plafond de crédits, puis lancez Higgsfield
+5. Montez sur la timeline et exportez la vidéo finale
 
 ### Option 2 — demander directement à Claude Code
 
@@ -227,7 +275,7 @@ scripts/new-project.sh <slug>
 ## Structure du dépôt
 
 ```
-HigsGenStudioEnterprise/
+HigsGenSutudio/
 ├── README.md / README.en.md / README.fr.md
 ├── CLAUDE.md                        # règles du projet pour Claude Code
 ├── AGENTS.md                        # règles du projet pour Codex CLI
@@ -242,9 +290,11 @@ HigsGenStudioEnterprise/
 ├── .agents/ .codex/                 # miroir de la compétence et des hooks pour Codex CLI
 ├── scripts/
 │   ├── new-project.sh               # création de la structure d'un projet
+│   ├── create-mv-plan.mjs           # segments continus pour clip chanté
 │   └── gate-phase5.sh               # vérification des validations → délivrance du laissez-passer
+├── platform/                       # persistance, workers, Higgsfield, Marketing/Growth/MV
 ├── ui/
-│   ├── server.mjs                   # serveur de l'interface (sans dépendance, Node 18+)
+│   ├── server.mjs                   # serveur UI / API (Node 18+)
 │   └── public/                      # SPA (bibliothèque / prévisualisation / panneau IA / timeline)
 └── projects/<slug>/                 # un dossier par vidéo (non suivi par git)
     ├── brief.md story.md characters.md storyboard.md shotlist.md

@@ -1,33 +1,51 @@
-# 🎬 HIGSGEN Studio Enterprise
+# 🎬 HIGSGEN Studio
 
 [日本語](README.md) · **English** · [Français](README.fr.md)
 
-A multi-agent pipeline — Claude Code + Codex CLI + Higgsfield MCP — that turns a one-line request
-into a **story video with a consistent character** (anime, live-action, or 3D).
-It ships with a Final Cut-style video editor UI and a panel that visualizes what the AI is doing.
+A local-first AI Marketing Studio that turns product images or creative notes into **vertical ads,
+story videos, and singing music videos**, from planning and storyboards through video generation,
+editing, and export. Claude Code directs production, Codex CLI + gpt-image-2 creates still images,
+Higgsfield generates video, and ffmpeg performs the final edit.
 
-```
-"Make a video about a woman in her twenties travelling alone in Okinawa, with dialogue"
-        ↓
-Brief → Story → Character design → Storyboard → Prompts → Generation → Edit
-        ↓
-A 30-second short film (same face and outfit in every shot, with spoken dialogue)
+> [!IMPORTANT]
+> **When creating a new Higgsfield account or subscription, always sign up through
+> [this dedicated link](https://higgsfield.ai?fpr=takafumi44).**
+
+> [!NOTE]
+> This repository contains **HIGSGEN Studio Standard**. For the **Enterprise edition**, including
+> organization-wide rollout, dedicated environments, custom development, and operational support,
+> contact [BranBit System LLC](https://dowgaa.com/).
+
+## About this system
+
+HIGSGEN is not a one-shot AI prompt screen. It persistently manages production stages, approvals,
+assets, and execution state. Products, performers, stories, and storyboards stay attached to the
+same production. While AI is working, the UI shows its active state and elapsed time; failures keep
+their reason and retry point.
+
+| Workspace | Purpose |
+|-----------|---------|
+| **Marketing** | Build ad concepts and productions from a product image, claim, channel, duration, and registered avatar |
+| **Growth** | Analyse TikTok / YouTube Shorts CSV exports and propose winning patterns, improvements, and the next seven videos |
+| **Editor** | Run approvals, Higgsfield generation, timeline editing, AI edits, and export |
+
+```text
+Register product and cast → Choose an ad concept → Brief → Story → Characters → Storyboard
+                                            → Generation setup → Higgsfield video → Edit and export
 ```
 
 ---
 
 ## Highlights
 
-- **Multi-agent division of labour**: Claude directs and writes, Codex CLI + gpt-image-2 creates
-  character stills and storyboards locally, and Higgsfield generates video only
-- **Character consistency**: an English canonical description block plus a character-sheet image
-  passed as a reference keeps the same face and wardrobe across every shot
-- **Human approval gates**: video generation is **physically blocked by a hook** until the user
-  approves both the characters and the storyboard
-- **Credit guard**: every generation is priced first; exceeding the project cap requires explicit
-  user confirmation
-- **Full audit trail**: job id, model, **complete prompt** and credits spent are recorded for every job
-- **Anime and live-action**: pick anime / photorealistic / 3D-stylized in the brief
+- **Marketing Studio**: arrange multiple cuts within a configurable 4–30 second runtime and generate one video
+- **Product consistency**: send the first individual storyboard frame as `start_image` and the original product image separately in `image_references`
+- **Registered avatars**: reuse an existing Cast or register a portrait, then create a consistent three-panel character sheet
+- **Approval workflow**: review the brief, story, characters, and storyboard in order; unapproved video generation is blocked
+- **Visible execution state**: show AI active state, start time, elapsed time, and job ID with automatic refresh
+- **Durable execution and credit protection**: persist jobs, live estimates, limits, resumes, cancellations, and ledger evidence
+- **Growth analysis**: turn TikTok / YouTube Shorts performance into seven briefs, hooks, runtimes, and test plans
+- **Singing music videos**: lip-sync continuous segments of up to 30 seconds and mux the master audio exactly once
 
 ---
 
@@ -35,23 +53,10 @@ A 30-second short film (same face and outfit in every shot, with spoken dialogue
 
 | Role | Owner | Responsibilities |
 |------|-------|------------------|
-| Director, screenwriter, animation lead | **Claude Code** | Brief, story, generation prompts, orchestration and verification |
-| Character designer, storyboard artist | **Codex CLI + gpt-image-2** | Character documents, local character sheets and raster storyboards |
-| Video generation engine | **Higgsfield MCP** | Video clips using uploaded still-image references only |
-
-The workflow is modelled on the multi-agent production flow of the AI anime service **OiiOii**.
-OiiOii focuses on anime; HIGSGEN also covers live-action and 3D.
-
-| OiiOii agent | HIGSGEN owner |
-|--------------|---------------|
-| 🎨 Art director | Claude (Phase 0 — brief and style) |
-| 📝 Screenwriter | Claude (Phase 1 — story) |
-| 🧑‍🎨 Character designer | Codex design → local gpt-image-2 sheet (Phase 2) |
-| 🎬 Scene builder (storyboard) | Codex + local gpt-image-2 (Phase 3) |
-| 🎥 Animator | Claude prompts → Higgsfield generation (Phase 4-5) |
-| 🎵 Sound engineer | User-provided/local audio + ffmpeg (Phase 5-6) |
-| ✂️ Editor | Claude + ffmpeg / timeline UI (Phase 6) |
-| Character asset management | Canonical description block + character-sheet reference |
+| Director, writer, prompts | **Claude Code** | Brief, story, production decisions, review, and workflow control |
+| Characters and storyboards | **Codex CLI + gpt-image-2** | Local raster stills that prioritise the registered source image |
+| Video generation | **Higgsfield MCP** | Video generation only, using start, product, Cast, Location, and audio references |
+| Editing and audio | **ffmpeg / local workers** | Clip assembly, audio replacement, transforms, and export |
 
 ---
 
@@ -98,11 +103,44 @@ A Final Cut-style non-linear editing layout.
 └────────────────────────────────────────────────────────┘
 ```
 
+### Marketing
+
+Enter a product image, product name, claim, channel, ad format, runtime, and performer to create
+multiple ad concepts. Selecting a registered avatar carries the same Cast into production.
+"New" clears the current form and media without deleting saved campaigns; unwanted campaigns can
+be deleted from their cards.
+
+A Marketing production keeps all cuts inside the configured runtime instead of generating a
+separate video every four seconds. During video generation, `assets/frames/cut-01.png` is the
+starting frame and the original product image is a separate product reference. If either is missing,
+the job stops before a live estimate or paid generation.
+
+### Growth
+
+Import a TikTok or YouTube Shorts CSV to normalise views, completion rate, engagement, follower
+growth, and effective runtime. The analysis produces the next seven video concepts and their test metrics.
+
 ### Director workspace
-A review-first workspace that guides the brief, story, characters, storyboard, generation and delivery
-as large stage cards. Characters and storyboards are reviewed and approved in context.
+
+Review and approve the brief, story, characters, and storyboard in order. Approving a stage creates
+only the next artifact, then stops for review. Up to eight characters can be configured and each must
+be approved before the storyboard or video can proceed.
+
+For image storyboards, Codex saves each cut to `assets/frames/cut-NN.png` and also creates
+`storyboard-sheet.png` for review. Marketing cannot approve the storyboard until the individual
+frames, including the `cut-01.png` used by video generation, exist.
+
+While an AI worker is running, the header and active stage show "AI active", start time, elapsed
+time, and job ID. State refreshes every 3.5 seconds, so retry is unnecessary while work is active.
+
+### Singing music videos
+
+Register the master audio, singer image, wardrobe, location, and visual direction. Long tracks are
+split into contiguous segments of up to 30 seconds for dedicated vocal-stem lip sync. Segment audio
+is discarded, then the unchanged master is muxed once from time zero.
 
 ### Editor workspace
+
 - **Left**: media, scenes, characters and generation history with full prompts
 - **Centre**: viewer with safe zones, grid, transport and timecode
 - **Right**: `Inspector / AI Director / Review`
@@ -117,11 +155,14 @@ settings are imported on first load.
 | **Edit tools** | Select, Ripple, Roll, Blade, Slip, snapping, markers and Undo/Redo |
 | **Transform** | Position, scale, rotation, opacity and four-edge crop |
 | **Audio** | Waveforms, volume, pan, fades, mute, detach and AI stem-separation requests |
-| **AI editing** | Extend/regenerate a scene, continuity review, reframe and dialogue regeneration jobs |
+| **Asset library** | Assign imported backgrounds, props, and existing video to individual scenes |
+| **AI editing** | Durable extend/regenerate, continuity, stem separation, reframe, and dialogue regeneration jobs |
+| **Cinema control** | Up to 60 seconds / 4K, montage pacing, camera and lens controls, continuity locks, shared Cast/Location, and per-shot models |
+| **Generation console** | Approval state, live estimates, generation/render progress, prompts, run history, overage approval, and cancellation |
 | **Export** | Apply transform, crop, retime and audio settings with ffmpeg to `out/<slug>_edit.mp4` |
 
-AI jobs are stored in `_ui/ai-requests.json` for an MCP-enabled HIGSGEN agent to execute under
-the credit and approval guards.
+AI jobs are stored in `_ui/ai-requests.json` and the Production Graph. Durable workers execute them
+under the approval and credit guards and apply only outputs with verified artifact and ledger evidence.
 
 ---
 
@@ -143,11 +184,14 @@ Phase 6  Edit (timeline UI / ffmpeg) → out/           audio mix, cut adjustmen
 
 | Mechanism | Description |
 |-----------|-------------|
-| **Approval gate** | Until every character and the storyboard are approved, a PreToolUse hook blocks `generate_video` with exit 2 (only `get_cost` estimates pass) |
-| **Credit guard** | Every generation is priced with `get_cost` first; exceeding the project cap requires user confirmation |
+| **Approval gate** | Until every character and the storyboard are approved, a PreToolUse hook blocks `generate_video` with exit 2; estimates still pass |
+| **Still-image guard** | Higgsfield `generate_image` is always blocked; Codex CLI + `gpt-image-2` creates stills locally |
+| **Credit guard** | Every generation receives a live estimate before submission; exceeding the project cap requires explicit approval |
 | **Generation ledger** | Every job is recorded in `ledger.md` (human-readable) and `ledger.json` (for the UI, with full prompts) |
 | **Character consistency** | The canonical description block is reused verbatim in every prompt and the sheet is passed via `image_references` |
+| **Product consistency** | The approved opening storyboard frame is fixed as the start image and the original product image as a separate reference |
 | **Verification first** | Results are checked by opening the URL or file before anything is reported as done |
+| **Durable execution** | Jobs survive restart; completion is rejected without a job ID, ledger evidence, and a local video |
 
 ---
 
@@ -155,24 +199,29 @@ Phase 6  Edit (timeline UI / ffmpeg) → out/           audio mix, cut adjustmen
 
 ### Requirements
 
-- **Node.js 18+** — the UI server (no external dependencies)
-- **Claude Code** — runs the pipeline
-- **Higgsfield MCP** — connected to Claude Code (credits required)
-- **Codex CLI** (`codex`) — optional; the pipeline falls back to Claude if it is unavailable
-- **ffmpeg / ffprobe** — timeline editing, export and audio detach
+- **Node.js 18+** — UI server and official Higgsfield CLI/MCP client
+- **Claude Code** — production orchestration
+- **Higgsfield account** — connect through the Studio OAuth login; credits are required
+- **Codex CLI** (`codex`) — required for character and storyboard image generation
+- **ffmpeg / ffprobe** — timeline editing, export, and audio processing
 
 ### Getting started
 
 ```bash
 git clone https://github.com/CatwalkTK/HigsGenSutudio.git
 cd HigsGenSutudio
-node ui/server.mjs        # → http://localhost:4649
+npm install
+npm start                 # → http://localhost:4649
 ```
 
-### Enterprise control plane and production deployment
+On macOS, double-click [start-higsgen.command](start-higsgen.command) to start and
+[stop-higsgen.command](stop-higsgen.command) to stop safely. On first launch, use "Log in to
+Higgsfield" in the generation console to complete OAuth and select a billing workspace if needed.
 
-The Enterprise control plane persists Organization → Workspace → Production → Sequence → Scene → Shot → Take,
-plus assets, approvals and durable jobs. Local development uses atomic JSON state. Set `DATABASE_URL` to use
+### Production control plane and deployment
+
+The control plane persists Organization → Workspace → Production → Sequence → Scene → Shot → Take,
+plus assets, approvals, and durable jobs. Local development uses atomic JSON state. Set `DATABASE_URL` to use
 PostgreSQL with transactional state and normalized `higsgen_analytics_*` projections.
 
 Development defaults to `HIGSGEN_AUTH_MODE=local`. Production defaults to OIDC and fails closed when configuration
@@ -198,11 +247,11 @@ FFmpeg and Chromium integration tests. Organization analytics are available from
 
 ### Option 1 — from the UI (recommended)
 
-1. Run `node ui/server.mjs` and open http://localhost:4649
-2. Click "＋New" and fill in the request, engine, style and whether there is dialogue
-3. Copy the generated instruction into Claude Code — the pipeline starts at Phase 1
-4. When characters and the storyboard appear, **approve** them in the UI (or send them back with notes)
-5. Once everything is approved: generate the video, edit on the timeline, export
+1. Run `npm start`, open http://localhost:4649, and log in to Higgsfield
+2. In Marketing, select "New", configure the product, claim, runtime, and performer, then turn an ad concept into a production
+3. In Director, review and approve the brief, story, characters, and storyboard in order
+4. In the generation console, review the live estimate and credit cap, then start Higgsfield generation
+5. Edit on the timeline and export the finished video
 
 ### Option 2 — ask Claude Code directly
 
@@ -225,7 +274,7 @@ scripts/new-project.sh <slug>
 ## Repository layout
 
 ```
-HigsGenStudioEnterprise/
+HigsGenSutudio/
 ├── README.md / README.en.md / README.fr.md
 ├── CLAUDE.md                        # project rules for Claude Code
 ├── AGENTS.md                        # project rules for Codex CLI
@@ -240,9 +289,11 @@ HigsGenStudioEnterprise/
 ├── .agents/ .codex/                 # mirror of the skill and hooks for Codex CLI
 ├── scripts/
 │   ├── new-project.sh               # scaffold a project
+│   ├── create-mv-plan.mjs           # create contiguous singing-MV segments
 │   └── gate-phase5.sh               # verify approvals → issue clearance
+├── platform/                       # persistence, workers, Higgsfield, Marketing/Growth/MV
 ├── ui/
-│   ├── server.mjs                   # UI server (no dependencies, Node 18+)
+│   ├── server.mjs                   # UI / API server (Node 18+)
 │   └── public/                      # SPA (library / preview / AI panel / timeline)
 └── projects/<slug>/                 # one folder per video (not tracked by git)
     ├── brief.md story.md characters.md storyboard.md shotlist.md
