@@ -26,7 +26,9 @@ HIGSGENは、生成AIを単発で呼び出す画面ではなく、制作工程�
 | **編集** | 承認フロー、Higgsfield生成、タイムライン編集、AI編集、書き出しを実行 |
 
 ```text
-商品・出演者を登録 → 広告案を選択 → 企画 → ストーリー → キャラクター → 絵コンテ
+商品・出演者を登録 → 広告案を選択 → 企画 → ストーリー → キャラクター → ビジュアル設計
+                                                        ├ Storyboard
+                                                        └ Higgsfield for Blender
                     → 生成準備 → Higgsfield動画生成 → 編集・書き出し
 ```
 
@@ -39,6 +41,8 @@ HIGSGENは、生成AIを単発で呼び出す画面ではなく、制作工程�
   `image_references`として同時にHiggsfieldへ渡す
 - **登録アバター**: 既存Castを再利用するか人物写真を登録し、同一人物の3パネルキャラクターシートを生成
 - **承認フロー**: 企画、ストーリー、キャラクター、絵コンテを順番に確認し、未承認の動画生成をブロック
+- **3Dプレビズ**: Higgsfield for Blenderで編集可能なセット、人物ブロッキング、カメラ軌道を作り、
+  viewport/playblastを絵コンテの代わりに承認
 - **実行状態の可視化**: AI動作中、開始時刻、経過時間、ジョブIDを表示し、画面を自動更新
 - **耐久実行とコスト保護**: 全タスクを永続化し、実測見積り、上限判定、再開、キャンセル、台帳記録を管理
 - **Growth分析**: TikTok / YouTube Shortsの実績から次の7本、フック、尺、検証計画を作成
@@ -52,6 +56,7 @@ HIGSGENは、生成AIを単発で呼び出す画面ではなく、制作工程�
 |------|------|---------|
 | 監督・脚本・プロンプト | **Claude Code** | 企画、ストーリー、制作判断、レビュー、ワークフロー制御 |
 | キャラクター・絵コンテ | **Codex CLI + gpt-image-2** | 登録画像を最優先参照にしたラスタ静止画をローカル生成 |
+| 3Dプレビズ | **Higgsfield Bridge + Blender** | 編集可能なシーン、実寸スケール、人物ブロッキング、カメラtransform/keyframes |
 | 動画生成 | **Higgsfield MCP** | 開始画像、商品、Cast、Location、音声参照を使った動画生成のみ |
 | 編集・音声 | **ffmpeg / ローカルworker** | クリップ統合、音声差し替え、トランスフォーム、書き出し |
 
@@ -76,6 +81,34 @@ Camera Grammar、共有Cast/Location、ショット別Model Adapterに対応し�
 
 Cinema Productionでは各ショットの尺がモデル上限を超える場合に複数セグメントへ分割します。
 画面の概算は制作計画用であり、実生成前には全セグメントを `estimate_video_cost` で再見積りします。
+
+---
+
+## Higgsfield for Blender ビジュアル設計
+
+2026-09-02時点の公式名称は **[Higgsfield for Blender](https://higgsfield.ai/plugins/blender)** です。
+Blender内のScene Builder、3D Model、Character Animation、Image、Video、Camera、Asset Libraryを
+一体化した公式アドオンで、エージェント接続には通常のHiggsfield MCPとは別の
+**Higgsfield Bridge** (`https://bridge.higgsfield.ai/mcp`) を使います。対応環境と導入手順は
+[公式ガイド](https://higgsfield.ai/blog/higgsfield-blender-plugin)を参照してください。
+
+新規案件ではビジュアル設計を次から選べます。
+
+| モード | 動作 |
+|-------|------|
+| **Auto** | 3D空間、実寸セット、人物の位置関係、複雑なカメラ軌道が重要ならBlender、それ以外はStoryboard |
+| **Storyboard** | 従来どおり`storyboard.md`と、指定時はCodex Image2のPNG絵コンテを生成 |
+| **Higgsfield for Blender** | `.blend`、シーン別viewport/playblast、`blender-plan.json`を生成し承認対象にする |
+
+Autoは歌唱MV、Marketingの必須開始フレーム、2D作画、タイポグラフィ、口形・表情など画面そのものの
+精密確認が必要な案件ではStoryboardへフォールバックします。Bridge未接続時の実行時フォールバックは
+Autoだけに許可され、明示指定時は失敗理由を表示します。既存案件は`visualPlanningMode`がない限り
+Storyboardのままなので、読み込みだけで挙動が変わりません。
+
+Blender経路では、Phase 3に課金される3D/Image/Video生成を行わず、編集可能なローカルブロックアウトを
+使います。`.blend`とプレビューの実在、シーン合計尺、セット、ブロッキングを検証してから承認できます。
+カメラ位置・回転・target・焦点距離・キーフレームはCamera Directiveと動画生成タスクへ引き継がれます。
+モード判定、変更、プレビュー完成、承認は`_ui/audit.jsonl`へ記録されます。
 
 ---
 
@@ -121,7 +154,7 @@ TikTokまたはYouTube ShortsのCSVを読み込み、再生数、完視聴率、
 
 ### 監督モード
 
-新規作成後は監督モードを開き、企画 → ストーリー → キャラクター → 絵コンテを順番に確認します。
+新規作成後は監督モードを開き、企画 → ストーリー → キャラクター → ビジュアル設計を順番に確認します。
 各ステップを承認すると次の成果物だけをAIが自動作成して確認待ちで停止します。差し戻し内容を入力すると
 同じステップを再作成し、4段階すべての承認後にだけ動画生成を開始できます。右上の「編集画面に戻る」で
 いつでも通常の編集ワークスペースへ戻れます。
@@ -133,6 +166,10 @@ TikTokまたはYouTube ShortsのCSVを読み込み、再生数、完視聴率、
 絵コンテは新規作成時に **文字のみ / 画像のみ / 文字＋画像** を選べます。画像形式では Codex が
 各カットを`assets/frames/cut-NN.png`へ個別保存し、確認用の`storyboard-sheet.png`も作成します。
 Marketingでは`cut-01.png`が後工程の開始画像になるため、個別フレームまで揃うまでは承認できません。
+
+ビジュアル設計をAutoまたはHiggsfield for Blenderにすると、該当案件では監督モードの4段階目が
+Blenderプレビズになります。`.blend`へのリンク、viewport/playblast、ブロッキング、焦点距離、
+カメラ位置・回転を同じ承認ゲートで確認できます。編集画面のCinemaパネルからモード変更もできます。
 
 AI workerの実行中は、ヘッダーと対象ステップに「AI動作中」、開始時刻、経過時間、ジョブIDを表示します。
 3.5秒ごとに状態を更新するため、処理中に再実行ボタンを押す必要はありません。
@@ -182,7 +219,7 @@ AI編集依頼は `_ui/ai-requests.json` とProduction Graphのジョブに記�
 Phase 0  企画（Claude / UI）        → brief.md       エンジン(=尺)・スタイル・アスペクト比
 Phase 1  ストーリー（Claude）        → story.md       ログライン・あらすじ・シーン構成
 Phase 2  キャラクター（Codex/Image2）→ characters.md  設計書 + ローカルキャラシート ⟹ 【承認ゲート】
-Phase 3  絵コンテ（Codex/Image2）    → storyboard.md + ローカルPNG絵コンテ（選択式）⟹ 【承認ゲート】
+Phase 3  ビジュアル設計               → Storyboard または Higgsfield for Blenderプレビズ ⟹ 【承認ゲート】
 Phase 4  ショットプロンプト（Claude） → shotlist.md + cinema-plan.json
 Phase 5  生成（Higgsfield MCP）      → assets/clips/  1回生成またはショット別生成
 Phase 6  編集（タイムライン UI / ffmpeg）→ out/         ショット統合・音声合成・カット調整・QA
@@ -192,7 +229,7 @@ Phase 6  編集（タイムライン UI / ffmpeg）→ out/         ショット
 
 | 仕組み | 内容 |
 |--------|------|
-| **承認ゲート** | 全キャラクター + 絵コンテが承認されるまで、PreToolUse フックが `generate_video` を exit 2 でブロック（`estimate_video_cost` は生成せず通過） |
+| **承認ゲート** | 全キャラクター + Storyboard/Blenderプレビズが承認されるまで、PreToolUse フックが `generate_video` を exit 2 でブロック（互換性のため承認スコープ名は`storyboard`） |
 | **静止画生成ガード** | PreToolUse フックがHiggsfieldの `generate_image` を常時ブロック。静止画はCodex CLI + `gpt-image-2`でローカル生成 |
 | **クレジットガード** | 生成前に必ず `estimate_video_cost` で実測見積り。プロジェクト上限を超える場合はユーザー確認が必須 |
 | **生成台帳** | `ledger.md`（人間可読）と `ledger.json`（UI 用・プロンプト全文）に全ジョブを記録 |
@@ -210,6 +247,7 @@ Phase 6  編集（タイムライン UI / ffmpeg）→ out/         ショット
 - **Node.js 18+** — UI サーバーと公式Higgsfield CLI/MCPクライアント
 - **Claude Code** — パイプラインの実行環境
 - **Higgsfieldアカウント** — Studioのログインボタンから公式OAuthで接続（クレジット残高が必要）
+- **Blender 4.2〜5.1 + Higgsfield for Blenderアドオン** — Blenderプレビズ経路を使う場合のみ
 - **Codex CLI**（`codex`）— キャラクターと絵コンテの画像生成に必要
 - **ffmpeg / ffprobe** — タイムライン編集・書き出し・音声分離に使用
 
@@ -225,6 +263,8 @@ npm start                 # → http://localhost:4649
 macOSでは [start-higsgen.command](start-higsgen.command) をダブルクリックして起動し、
 [stop-higsgen.command](stop-higsgen.command) で安全に停止できます。初回は生成実行コンソールの
 「Higgsfieldにログイン」でOAuthを完了し、必要なら請求ワークスペースを選択してください。
+Blenderプレビズを使う場合はBlenderと公式アドオンを起動し、`.mcp.json`または`.codex/config.toml`の
+`HiggsfieldBridge`接続を有効にしてください。通常の`Higgsfield`接続はPhase 5の動画生成用で別物です。
 
 ### 制作コントロールプレーン
 
@@ -303,7 +343,7 @@ CIではNode構文・空白、全テスト、PostgreSQL実接続、FFmpeg、Chro
 
 1. `npm start`で http://localhost:4649 を開き、Higgsfieldにログインする
 2. Marketingの「新規作成」で商品、訴求、尺、出演者を設定し、広告案を制作案件にする
-3. 監督モードで企画、ストーリー、キャラクター、絵コンテを順に確認・承認する
+3. 監督モードで企画、ストーリー、キャラクター、Storyboard/Blenderプレビズを順に確認・承認する
 4. 生成実行コンソールで見積りとクレジット上限を確認し、Higgsfield生成を開始する
 5. タイムラインで編集し、完成動画を書き出す
 
@@ -315,7 +355,7 @@ CIではNode構文・空白、全テスト、PostgreSQL実接続、FFmpeg、Chro
 猫の宇宙飛行士が月でラーメン屋を開くアニメを Seedance 2.5 で作って
 ```
 
-`/higsgen` スキルが起動し、企画 → ストーリー → キャラクター → 絵コンテ → 生成 → 編集の順に進みます。
+`/higsgen` スキルが起動し、企画 → ストーリー → キャラクター → ビジュアル設計 → 生成 → 編集の順に進みます。
 
 プロジェクトの雛形だけ作る場合:
 
@@ -351,12 +391,14 @@ HigsGenSutudio/
 │   └── public/                      # SPA（ライブラリ / プレビュー / AI パネル / タイムライン）
 └── projects/<slug>/                 # 動画プロジェクト（1 本 = 1 フォルダ・git 管理外）
     ├── brief.md story.md characters.md storyboard.md shotlist.md
+    ├── blender-plan.json            # Blender経路の正本（3Dシーン・カメラ・ブロッキング）
     ├── ledger.md / ledger.json      # 生成台帳（job_id・クレジット・プロンプト全文）
     ├── approvals.json               # 承認状態（キャラクター・絵コンテ）
     ├── timeline.json                # Studio 2 非破壊タイムライン（シーン・Transform・音声・履歴）
     ├── edits.json                   # 旧タイムライン形式（初回読込時に timeline.json へ移行）
     ├── meta.json                    # UI 用メタ情報
-    ├── assets/{characters,frames,clips,backgrounds,props,videos,audio}/
+    ├── _ui/visual-planning.json / audit.jsonl
+    ├── assets/{characters,frames,blender-previs,clips,backgrounds,props,videos,audio}/
     └── out/                         # 完成動画
 ```
 

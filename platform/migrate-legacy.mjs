@@ -4,6 +4,7 @@ import path from 'node:path';
 import { entity, upsert } from './state.mjs';
 import { normalizeCinemaConfig, normalizeSceneCinema } from './cinema.mjs';
 import { normalizeVoiceConsistency } from './voice-consistency.mjs';
+import { resolveVisualPlanning } from './visual-planning.mjs';
 
 const legacyId = (kind, ...parts) => {
   const digest = createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 24);
@@ -36,6 +37,7 @@ const inferAssetKind = (relative = '') => {
   if (relative.includes('/character-references/')) return 'character-reference';
   if (relative.includes('/characters/')) return 'character';
   if (relative.includes('/frames/')) return 'storyboard';
+  if (relative.includes('/blender-previs/')) return relative.endsWith('.blend') ? 'blender-scene' : 'blender-preview';
   if (relative.includes('/backgrounds/')) return 'background';
   if (relative.includes('/props/')) return 'prop';
   if (relative.includes('/singers/')) return 'singer';
@@ -81,10 +83,13 @@ export class LegacyProjectImporter {
     const ledger = await readJson(path.join(dir, 'ledger.json'), []);
     const cinemaSource = await readJson(path.join(dir, 'cinema.json'), {});
     const voiceSource = await readJson(path.join(dir, '_ui', 'voice-consistency.json'), {});
+    const visualPlanningSource = await readJson(path.join(dir, '_ui', 'visual-planning.json'), null);
+    const blenderPlan = await readJson(path.join(dir, 'blender-plan.json'), null);
     const discovered = (await Promise.all([
       listMedia(dir, 'assets/characters', ['.png', '.jpg', '.jpeg', '.webp']),
       listMedia(dir, 'assets/character-references', ['.png', '.jpg', '.jpeg', '.webp']),
       listMedia(dir, 'assets/frames', ['.png', '.jpg', '.jpeg', '.webp', '.svg']),
+      listMedia(dir, 'assets/blender-previs', ['.blend', '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm']),
       listMedia(dir, 'assets/clips', ['.mp4', '.mov', '.webm']),
       listMedia(dir, 'assets/backgrounds', ['.png', '.jpg', '.jpeg', '.webp']),
       listMedia(dir, 'assets/props', ['.png', '.jpg', '.jpeg', '.webp']),
@@ -108,6 +113,13 @@ export class LegacyProjectImporter {
       minTargetDuration: meta.musicVideo === true ? 1 : marketingSingle ? 4 : 15,
       maxTargetDuration: meta.musicVideo === true ? 3600 : marketingSingle ? 30 : 60,
     });
+    const visualPlanning = visualPlanningSource ?? resolveVisualPlanning({ mode: meta.visualPlanningMode }, {
+      request: meta.request,
+      style: meta.style,
+      productionMode: meta.productionMode,
+      musicVideo: meta.musicVideo === true,
+      marketingCampaignId: meta.marketingCampaignId,
+    });
 
     return this.service.store.transaction((state) => {
       upsert(state, 'productions', entity(productionId, {
@@ -129,6 +141,8 @@ export class LegacyProjectImporter {
           creditLimit: Number(meta.creditLimit ?? 100),
           sourcePath: `projects/${slug}`,
           cinema,
+          visualPlanning,
+          blenderPlan: blenderPlan ? structuredClone(blenderPlan) : null,
           marketingCampaignId: meta.marketingCampaignId ?? null,
           marketingVariantId: meta.marketingVariantId ?? null,
           productImagePath: projectStorageKey(slug, meta.productImagePath),
@@ -193,6 +207,7 @@ export class LegacyProjectImporter {
             prompt: sourceScene.prompt ?? '',
             references: sourceScene.references ?? null,
             cinema: normalizeSceneCinema(sourceScene.cinema ?? {}, cinema),
+            blender: sourceScene.blender ?? null,
           },
           managedBy,
         }));

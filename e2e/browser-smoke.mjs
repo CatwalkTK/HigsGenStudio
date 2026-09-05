@@ -51,6 +51,7 @@ studio.stderr.on('data', (chunk) => { output.text += chunk; });
 studio.on('exit', () => { output.exited = true; });
 
 let browser;
+let createdProjectDir;
 try {
   await waitForHealth(base, output);
   browser = await chromium.launch({ headless: true });
@@ -147,17 +148,43 @@ try {
   await page.getByRole('button', { name: '編集', exact: true }).click();
   await page.locator('body.mode-editor').waitFor();
   await page.getByRole('button', { name: '制作フロー', exact: true }).click();
-  assert.equal(await page.locator('.editor-flow-rail li').count(), 7);
-  assert.match(await page.locator('.editor-production-flow').textContent(), /上から順番に進めます/);
   await page.getByRole('button', { name: 'Voice', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: 'Voice', exact: true }).getAttribute('class'), 'panel-tab active');
   assert.match(await page.locator('#right-body').textContent(), /キャラクター音声ロック|プロジェクト未選択/);
   await page.getByRole('button', { name: '＋ 新規' }).click();
   await page.locator('#modal:not([hidden])').waitFor();
   assert.match(await page.locator('#modal-title').textContent(), /新規プロジェクト/);
+  const visualPlanningOptions = page.locator('#new-form [name="visualPlanningMode"]');
+  assert.equal(await visualPlanningOptions.count(), 3);
+  assert.equal(await page.locator('#new-form [name="visualPlanningMode"]:checked').inputValue(), 'auto');
+  assert.match(await page.locator('.visual-planning-options').textContent(), /Auto[\s\S]*Storyboard[\s\S]*Higgsfield for Blender/);
   const characterElementSelect = page.locator('[data-character-element]').first();
   await characterElementSelect.waitFor();
   assert.equal(await characterElementSelect.locator('option').first().textContent(), '登録済みElementを使用しない');
+  await page.locator('#new-form [name="title"]').fill('E2E Blender planning');
+  await page.locator('#new-form [name="request"]').fill('3D warehouse blockout with an orbit camera');
+  await page.locator('#new-form [name="style"]').selectOption('3d');
+  const projectCreated = page.waitForResponse((response) => response.url().endsWith('/api/projects') && response.request().method() === 'POST');
+  await page.locator('#new-form button[type="submit"]').click();
+  const projectResponse = await projectCreated;
+  assert.equal(projectResponse.status(), 201);
+  const { slug } = await projectResponse.json();
+  assert.match(slug, /^prj-[a-z0-9]+$/);
+  createdProjectDir = fileURLToPath(new URL(`../projects/${slug}`, import.meta.url));
+  await page.getByText('動画案件を作成し、編集画面を開きました', { exact: true }).waitFor();
+  assert.equal(await page.locator('#project-select').inputValue(), slug);
+  await page.getByRole('button', { name: '制作フロー', exact: true }).click();
+  await page.locator('.editor-flow-rail').waitFor();
+  assert.equal(await page.locator('.editor-flow-rail li').count(), 7);
+  assert.match(await page.locator('.editor-production-flow').textContent(), /上から順番に進めます/);
+  assert.match(await page.locator('.editor-flow-rail').textContent(), /Higgsfield for Blender/);
+  const detailResponse = await fetch(`${base}/api/projects/${slug}`, { headers: authHeaders });
+  assert.equal(detailResponse.status, 200);
+  const { project } = await detailResponse.json();
+  assert.equal(project.meta.visualPlanningMode, 'auto');
+  assert.equal(project.visualPlanning.resolvedMode, 'higgsfield-blender');
+  assert.equal(project.storyboard.previewReady, false);
+  assert.equal(project.approvals.stages.storyboard.status, 'blocked');
 } finally {
   await browser?.close();
   studio.kill('SIGTERM');
@@ -166,5 +193,6 @@ try {
     const timer = setTimeout(() => { studio.kill('SIGKILL'); resolve(); }, 5000);
     studio.once('exit', () => { clearTimeout(timer); resolve(); });
   });
+  if (createdProjectDir) await rm(createdProjectDir, { recursive: true, force: true });
   await rm(tempRoot, { recursive: true, force: true });
 }

@@ -39,6 +39,11 @@ const taskPayload = (plan, shot, segmentIndex, duration) => {
   language: plan.language ?? '',
   action: shot?.action ?? plan.shots.map((item) => item.action).filter(Boolean).join('\n'),
   camera: shot?.camera ?? null,
+  blenderPrevis: shot
+    ? shot.blenderPrevis ?? null
+    : plan.shots.some((item) => item.blenderPrevis)
+      ? plan.shots.map((item) => item.blenderPrevis).filter(Boolean)
+      : null,
   castIds: shot?.castIds ?? [...new Set(plan.shots.flatMap((item) => item.castIds ?? []))],
   locationId: shot?.locationId ?? null,
   locationIds: shot ? (shot.locationId ? [shot.locationId] : []) : [...new Set(plan.shots.map((item) => item.locationId).filter(Boolean))],

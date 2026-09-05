@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "title": "{{title}}",
+  "targetDuration": 30,
+  "aspectRatio": "16:9",
+  "fps": 24,
+  "blendFile": "assets/blender-previs/{{slug}}.blend",
+  "scenes": [
+    {
+      "id": "scene-01",
+      "name": "{{scene_name}}",
+      "duration": 5,
+      "setPrompt": "{{editable_set_geometry}}",
+      "blockingPrompt": "{{subject_start_and_end_marks}}",
+      "lighting": "{{lighting_direction_and_practicals}}",
+      "dialogue": "",
+      "transition": "cut",
+      "cast": [],
+      "props": [],
+      "sceneScaleMeters": 10,
+      "camera": {
+        "body": "cinema-digital",
+        "shotSize": "MS",
+        "focalLength": 35,
+        "aperture": 2.8,
+        "movement": "locked",
+        "motionIntensity": 25,
+        "position": [0, -8, 2],
+        "rotation": [0, 0, 0],
+        "rotationUnit": "degrees",
+        "target": [0, 0, 1.5],
+        "keyframes": []
+      },
+      "videoPrompt": "{{set_action_lighting_and_style}}",
+      "preview": {
+        "image": "assets/blender-previs/scene-01.png",
+        "playblast": null
+      }
+    }
+  ],
+  "notes": ""
+}

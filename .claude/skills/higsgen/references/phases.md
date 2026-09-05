@@ -110,10 +110,17 @@
 
 ---
 
-## Phase 3 — 絵コンテ（Codex ＝ 絵コンテアーティスト）
+## Phase 3 — ビジュアル設計（Storyboard / Higgsfield for Blender）
 
-**入力**: `story.md`, `characters.md`, `brief.md`, `meta.json`, `cinema.json`（制作目標尺・Pacing・確認形式）
-**出力**: 全形式で `storyboard.md`、`image` / `both` では加えて `assets/frames/storyboard-sheet.png`
+**入力**: `story.md`, `characters.md`, `brief.md`, `meta.json`, `cinema.json`, `_ui/visual-planning.json`
+**出力**: Storyboard、または `.blend` + `blender-plan.json` + viewport/playblast。両経路とも互換用`storyboard.md`を保持する。
+
+最初に `_ui/visual-planning.json.resolvedMode` を読む。`auto` の判定はサーバーが行い、3D空間、
+実寸セット、人物ブロッキング、カメラ軌道の確認価値が高い案件を `higgsfield-blender` にする。
+歌唱MV、Marketing開始フレーム、2D作画・文字中心など画面そのものの確認が必要な案件は
+`storyboard` にする。モードのない既存案件も互換性のため `storyboard` のままとする。
+
+### A. Storyboard経路（Codex ＝ 絵コンテアーティスト）
 
 1. `references/codex-delegation.md` に従い、templates/codex-storyboard-prompt.md の
    `{{storyboard_mode}}` を meta.json の値で埋めて Codex を実行。Codex が全形式で
@@ -129,7 +136,7 @@
      キャラシートとの外見一貫性があるか
    - 180度ルール違反・つながらないアクションがないか
    - 冒頭カットで状況設定、ラストカットで感情の着地ができているか
-3. **絵コンテ承認ゲート（必須）**: 選択形式の全成果物が揃ってレビューを通過した後、`approvals.json` の `storyboard` を
+3. **ビジュアル設計承認ゲート（必須）**: 選択形式の全成果物が揃ってレビューを通過した後、`approvals.json` の `storyboard` を
    `{"status": "pending", "feedback": "", "updatedAt": "<ISO8601>"}` にしてユーザー承認を待つ。
    - 対話セッション: 絵コンテの要約を見せて AskUserQuestion で承認/差し戻しを確認
    - UI: ユーザーが「承認」カードで判断する。**ヘッドレス実行時はここで終了**し、
@@ -138,14 +145,36 @@
      ledger.json に記録）→ pending に戻して再承認待ち。再生成は 2 回まで
    - **承認されるまで Phase 4 以降に進まない**
 
+### B. Higgsfield for Blender経路（Higgsfield Bridge + Blender）
+
+1. 通常のHiggsfield MCPではなく `https://bridge.higgsfield.ai/mcp` のHiggsfield Bridgeを使い、
+   開いているBlenderへ接続する。Scene Builder相当の編集可能なプリミティブだけでセット、実寸スケール、
+   人物ブロッキング、照明、カメラ位置・回転・焦点距離・キーフレームを作る。Phase 3では課金される
+   3D Model / Image / Video生成を行わない。
+2. `assets/blender-previs/<slug>.blend` と、各シーンのviewport画像またはplayblastを
+   `assets/blender-previs/`へ保存する。
+3. `blender-plan.json` は `version`, `title`, `targetDuration`, `aspectRatio`, `fps`, `blendFile`, `scenes`
+   を持つ。各sceneには `duration`, `setPrompt`, `blockingPrompt`, `lighting`, `cast`, `props`,
+   `sceneScaleMeters`, `camera.position/rotation/rotationUnit/target/keyframes/focalLength/aperture`, `videoPrompt`,
+   `preview.image/playblast` を保存する。シーン合計尺は目標尺±0.25秒以内とする。
+   `position`と`target`はメートル、`rotation`はXYZ Eulerで`rotationUnit`をdegrees/radiansから明示する。
+4. サーバーが `blender-plan.json` から互換用 `storyboard.md` と `timeline.json v2` を生成する。
+   Phase 4では`blender-plan.json`を正本とし、transform、keyframes、scene scale、blockingを
+   Camera Directiveと動画プロンプトへ欠落なく変換する。
+5. `.blend`と承認プレビューの実在を検証した後、`approvals.json.storyboard`をpendingにする。
+   承認UIではviewport/playblast、ブロッキング、カメラtransformを表示する。承認スコープ名
+   `storyboard` は既存フック・旧プロジェクト互換のため変更しない。
+6. AutoでBridge未接続またはBlender未起動のときだけ、理由を `_ui/visual-planning.json.runtimeFallback`
+   と監査ログへ記録してStoryboardへ戻す。明示指定の`higgsfield-blender`は黙って代替せず失敗として報告する。
+
 ---
 
 ## Phase 4 — ショットプロンプト（Claude ＝ アニメーター指示）
 
-**入力**: `storyboard.md`, `characters.md`, `brief.md`, `cinema.json`
+**入力**: `storyboard.md`, `blender-plan.json`（Blender経路のみ）, `characters.md`, `brief.md`, `cinema.json`
 **出力**: `shotlist.md` + cinema-productionでは `cinema-plan.json`
 
-single-generationでは絵コンテ全体を **1つのマルチショット動画プロンプト**に翻訳する。
+single-generationでは承認済みビジュアル設計全体を **1つのマルチショット動画プロンプト**に翻訳する。
 cinema-productionでは各ショットを独立プロンプトへ翻訳し、UI/Production Graphが生成した
 `cinema-plan.json` のModel Adapter、Camera Directive、Cast、Location、segmentCountを維持する。
 
@@ -197,7 +226,7 @@ Studio UI から開始した場合は、`cinemaExecutions` / `executionTasks` �
    - Marketing: `cut-01` を `start_image`、商品原画像を別の `image_references` で渡す。
      `storyboard-sheet` は開始画像にしない。必須画像の解決失敗時は生成しない
    - `recovery_tool` が返ったら即座に呼ぶ / `adjustments` に従う
-3. **QC**: 結果を確認（キャラ一貫性・カット進行・尺・Camera Grammar・画面方向）。NG の場合は該当プロンプトの
+3. **QC**: 結果を確認（キャラ一貫性・カット進行・尺・Camera Grammar・Blender transform・画面方向）。NG の場合は該当プロンプトの
    該当ショット行を修正して再生成（**再生成は 1 回まで。それ以上はユーザーに相談**）。
 4. **音声（必要時）**: ナレーションは音声モデルで別生成 → `assets/audio/vo.mp3`。
    BGM を足す場合はユーザー提供音源またはローカル制作音源を `assets/audio/bgm.*` へ保存する。
@@ -216,7 +245,7 @@ Studio UI から開始した場合は、`cinemaExecutions` / `executionTasks` �
 **入力**: `assets/clips/main.mp4` または `assets/clips/shots/`, `assets/audio/`, `cinema-plan.json`
 **出力**: `out/<slug>_final.mp4`
 
-Studio 2 では `storyboard.md` から `timeline.json v2` が自動生成される。シーン長、素材IN/OUT、
+Studio 2 では `storyboard.md`、またはBlender経路の`blender-plan.json`から `timeline.json v2` が自動生成される。シーン長、素材IN/OUT、
 Transform、クロップ、音声、トランジションを非破壊で保存し、旧 `edits.json` は初回読込時に移行する。
 `_ui/ai-requests.json` に pending の依頼がある場合は、対象シーンと承認状態を確認し、クレジットが
 発生する AI 延長・再生成は実行前にクレジットガードを通す。完了後は生成テイクと request status を更新する。
@@ -234,7 +263,7 @@ Transform、クロップ、音声、トランジションを非破壊で保存�
 3. **QA チェックリスト**:
    - [ ] 尺が制作目標（singleは15/30秒、cinemaは15〜60秒）どおり
    - [ ] cinema-productionの納品キャンバスが設定解像度（1080p / 4K）どおり
-   - [ ] カット進行が storyboard.md と一致
+   - [ ] カット進行が承認済みstoryboard.mdまたはblender-plan.jsonと一致
    - [ ] キャラの外見が全ショットで一貫
    - [ ] 音声と映像のタイミングが合っている
    - [ ] 歌唱MVは30秒区間が隙間なく曲全体を覆い、マスター音源が1回だけ合成されている

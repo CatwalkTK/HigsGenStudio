@@ -52,6 +52,53 @@ test('camera grammar normalizes shot controls and reports contradictory movement
   assert.ok(result.warnings.some((warning) => warning.includes('Cast')));
 });
 
+test('Higgsfield for Blender previs survives camera compilation and generation task creation', () => {
+  const blender = {
+    sceneScaleMeters: 12,
+    setPrompt: 'A twelve meter warehouse aisle',
+    blockingPrompt: 'Mika crosses left to right on the foreground mark',
+    camera: {
+      focalLength: 35,
+      position: [0, -8, 2],
+      rotation: [78, 0, 0],
+      target: [0, 0, 1.5],
+      movement: 'tracking',
+      keyframes: [{ frame: 1, position: [0, -8, 2], rotation: [78, 0, 0], focalLength: 35 }],
+    },
+  };
+  const plan = createCinemaPlan({
+    production: { id: 'production-blender', targetDuration: 15, metadata: {} },
+    sequences: [{ id: 'sequence-blender', duration: 15, scenes: [{ id: 'scene-blender', shots: [{
+      id: 'shot-blender', name: 'Warehouse tracking', duration: 15,
+      metadata: { blender, cinema: { modelAdapter: 'seedance-2' } },
+    }] }] }],
+    config: { mode: 'cinema-production', targetDuration: 15 },
+    models,
+  });
+
+  assert.equal(plan.shots[0].blenderPrevis, blender);
+  assert.equal(plan.shots[0].camera.movement, 'tracking');
+  assert.equal(plan.shots[0].camera.focalLength, 35);
+  assert.match(plan.shots[0].cameraDirective, /Higgsfield for Blender previs lock/);
+  assert.match(plan.shots[0].cameraDirective, /camera keyframes: f1/);
+  const task = buildGenerationTasks(plan)[0];
+  assert.equal(task.payload.blenderPrevis, blender);
+  assert.match(task.payload.prompt, /editable scene scale 12m/);
+
+  const masterPlan = createCinemaPlan({
+    production: { id: 'production-blender-master', targetDuration: 15, metadata: {} },
+    sequences: [{ id: 'sequence-blender-master', duration: 15, scenes: [{ id: 'scene-blender-master', shots: [{
+      id: 'shot-blender-master', name: 'Warehouse master', duration: 15,
+      metadata: { blender, cinema: { modelAdapter: 'seedance-2' } },
+    }] }] }],
+    config: { mode: 'single-generation', targetDuration: 15, defaultModelAdapter: 'seedance-2' },
+    models,
+  });
+  const masterTask = buildGenerationTasks(masterPlan)[0];
+  assert.deepEqual(masterTask.payload.blenderPrevis, [blender]);
+  assert.match(masterTask.payload.prompt, /Higgsfield for Blender previs lock/);
+});
+
 test('cinema plan routes dialogue automatically and honors per-shot adapters', () => {
   const config = normalizeCinemaConfig({ mode: 'cinema-production', targetDuration: 60, pacing: 'dynamic', defaultModelAdapter: 'auto' });
   const production = { id: 'production-1', targetDuration: 60, metadata: { language: '日本語' } };

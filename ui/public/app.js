@@ -841,6 +841,9 @@ const WORKFLOW_KEYS = ['brief', 'story', 'characters', 'storyboard'];
 const WORKFLOW_LABELS = { brief: '企画', story: 'ストーリー', characters: 'キャラクター', storyboard: '絵コンテ', shotlist: '生成準備' };
 const STORYBOARD_MODE_LABELS = { text: '文字のみ', image: '画像のみ', both: '文字＋画像' };
 const storyboardMode = (project) => project.storyboard?.mode || project.meta?.storyboardMode || 'text';
+const visualPlanning = (project) => project?.visualPlanning ?? project?.storyboard?.visualPlanning ?? { requestedMode: 'storyboard', resolvedMode: 'storyboard' };
+const usesBlenderPlanning = (project) => visualPlanning(project).resolvedMode === 'higgsfield-blender';
+const workflowLabel = (project, key) => key === 'storyboard' && usesBlenderPlanning(project) ? 'Higgsfield for Blender プレビズ' : WORKFLOW_LABELS[key] || key;
 
 const workflowElapsedLabel = (startedAt) => {
   const started = Date.parse(startedAt || '');
@@ -855,13 +858,15 @@ const workflowElapsedLabel = (startedAt) => {
 
 const workflowRunningDetail = (project, key) => {
   if (key === 'storyboard' && project.phases.find((phase) => phase.key === 'storyboard')?.status === 'done' && project.storyboard?.imageReady !== true) {
-    return '絵コンテ本文は完成しました。カット画像と画像シートを生成しています';
+    return usesBlenderPlanning(project)
+      ? '編集可能な3Dシーン、ブロッキング、カメラと承認プレビューを準備しています'
+      : '絵コンテ本文は完成しました。カット画像と画像シートを生成しています';
   }
   return {
     brief: '企画条件、尺、予算、制作方針を整理しています',
     story: '構成、セリフ、感情の流れを作成しています',
     characters: 'キャラクター設計と参照シートを生成しています',
-    storyboard: 'カット構成と確認用の絵コンテ画像を生成しています',
+    storyboard: usesBlenderPlanning(project) ? 'Higgsfield BridgeでBlenderプレビズを構築しています' : 'カット構成と確認用の絵コンテ画像を生成しています',
     shotlist: '絵コンテを動画生成用のショット指示へ変換しています',
   }[key] || 'AIワーカーが制作処理を続けています';
 };
@@ -874,7 +879,7 @@ const renderWorkflowRunning = (project, key) => {
   return `<div class="workflow-running" role="status" aria-live="polite">
     <span class="workflow-spinner" aria-hidden="true"></span>
     <span class="workflow-live-pill">● 動作中</span>
-    <strong>${esc(WORKFLOW_LABELS[key] || key)}をAIが作成しています</strong>
+    <strong>${esc(workflowLabel(project, key))}をAIが作成しています</strong>
     <small class="workflow-running-detail">${esc(workflowRunningDetail(project, key))}</small>
     <div class="workflow-running-meta"><span>開始 ${esc(started)}</span><span>経過 ${esc(workflowElapsedLabel(startedAt))}</span>${project.runningJobId ? `<span>Job ${esc(String(project.runningJobId).slice(-8))}</span>` : ''}</div>
     <small class="workflow-running-note">3.5秒ごとに自動更新します。再実行や画面操作は不要です</small>
@@ -900,7 +905,7 @@ const workflowStageReady = (project, key) => {
     const characters = Object.values(project.approvals?.characters ?? {});
     return characters.length > 0 && characters.every((character) => characterImageReady(project, character));
   }
-  if (key === 'storyboard') return storyboardMode(project) === 'text' || project.storyboard?.imageReady === true;
+  if (key === 'storyboard') return project.storyboard?.previewReady === true;
   return true;
 };
 
@@ -1078,6 +1083,22 @@ const renderWorkflowArtifact = (project, key) => {
   const artifact = project.artifacts?.[key];
   if (!artifact || artifact.includes('{{')) return '<div class="empty">AIが成果物を準備中です</div>';
   if (key === 'storyboard') {
+    if (usesBlenderPlanning(project)) {
+      const decision = visualPlanning(project);
+      const plan = project.storyboard?.blenderPlan;
+      const previewCards = (plan?.scenes ?? []).map((scene, index) => {
+        const media = scene.preview?.playblast
+          ? `<video controls preload="metadata" src="${fileUrl(project.slug, scene.preview.playblast)}"></video>`
+          : scene.preview?.image
+            ? `<img src="${fileUrl(project.slug, scene.preview.image)}" alt="${esc(scene.name || `Scene ${index + 1}`)}のBlenderプレビズ">`
+            : '<div class="blender-preview-missing">プレビュー未生成</div>';
+        const position = (scene.camera?.position ?? []).map((value) => Number(value).toFixed(2)).join(', ');
+        const rotation = (scene.camera?.rotation ?? []).map((value) => Number(value).toFixed(2)).join(', ');
+        return `<article class="blender-preview-card">${media}<div><span>SCENE ${String(index + 1).padStart(2, '0')} · ${Number(scene.duration || 0).toFixed(1)}s</span><strong>${esc(scene.name || '')}</strong><p>${esc(scene.blockingPrompt || '')}</p><code>${Number(scene.camera?.focalLength || 35)}mm · pos m(${esc(position)}) · rot ${esc(scene.camera?.rotationUnit || 'degrees')}(${esc(rotation)})</code></div></article>`;
+      }).join('');
+      const blendLink = plan?.blendFile ? `<a class="btn" href="${fileUrl(project.slug, plan.blendFile)}" target="_blank">.blendを開く ↗</a>` : '';
+      return `<div class="blender-previs-artifact"><header><div><span class="eyebrow">HIGGSFIELD FOR BLENDER</span><strong>3Dシーン・カメラ・ブロッキング承認</strong><p>${esc(decision.reason || '')}</p></div><span class="storyboard-mode-chip">${esc(decision.requestedMode === 'auto' ? 'AUTO → BLENDER' : 'BLENDER')}</span>${blendLink}</header><div class="blender-preview-grid">${previewCards || '<div class="empty">Higgsfield Bridgeが承認プレビューを準備中です</div>'}</div><details><summary>互換ショット表を確認</summary><article class="director-document">${renderMd(artifact)}</article></details></div>`;
+    }
     const mode = storyboardMode(project);
     const image = project.storyboard?.image;
     const imagePanel = image
@@ -1106,22 +1127,24 @@ const renderStageReviewActions = (project, key) => {
   if (status === 'running') return renderWorkflowRunning(project, key);
   if (status === 'blocked') return '<div class="workflow-locked">前のステップを承認すると自動で開始します</div>';
   if (!ready) {
-    const missing = key === 'storyboard' && project.artifacts?.storyboard && storyboardMode(project) !== 'text'
-      ? '絵コンテ本文は完成しています。画像シートを再生成してください'
+    const missing = key === 'storyboard' && usesBlenderPlanning(project)
+      ? `Blenderプレビズが未完成です${project.storyboard?.validationErrors?.length ? `：${project.storyboard.validationErrors.join(' / ')}` : ''}`
+      : key === 'storyboard' && project.artifacts?.storyboard && storyboardMode(project) !== 'text'
+        ? '絵コンテ本文は完成しています。画像シートを再生成してください'
       : '成果物がまだありません';
     return `<div class="workflow-locked">${missing}</div><button class="btn" data-retry-stage="${key}">AI作成を再実行</button>`;
   }
-  return `<div class="stage-decision"><div><span class="status ${status}">${status === 'approved' ? '承認済み' : status === 'failed' ? '作成失敗' : '確認待ち'}</span><strong>${WORKFLOW_LABELS[key]}はこれでOKですか？</strong></div><textarea id="stage-feedback-${key}" placeholder="差し戻す場合は、直してほしい内容を具体的に入力">${status === 'rejected' ? esc(feedback) : ''}</textarea><div class="button-row">${status !== 'approved' ? `<button class="btn primary" data-stage-action="approved" data-stage="${key}">これでOK・次へ</button>` : ''}<button class="btn" data-stage-action="rejected" data-stage="${key}">${status === 'approved' ? '承認を取り消して作り直す' : '差し戻して作り直す'}</button></div></div>`;
+  return `<div class="stage-decision"><div><span class="status ${status}">${status === 'approved' ? '承認済み' : status === 'failed' ? '作成失敗' : '確認待ち'}</span><strong>${esc(workflowLabel(project, key))}はこれでOKですか？</strong></div><textarea id="stage-feedback-${key}" placeholder="差し戻す場合は、直してほしい内容を具体的に入力">${status === 'rejected' ? esc(feedback) : ''}</textarea><div class="button-row">${status !== 'approved' ? `<button class="btn primary" data-stage-action="approved" data-stage="${key}">これでOK・次へ</button>` : ''}<button class="btn" data-stage-action="rejected" data-stage="${key}">${status === 'approved' ? '承認を取り消して作り直す' : '差し戻して作り直す'}</button></div></div>`;
 };
 
 const renderDirectorStep = (project, index) => {
   if (index < 4) {
     const key = WORKFLOW_KEYS[index];
-    return `<section class="director-main"><div class="director-section-head"><div><span class="eyebrow">STEP ${index + 1} REVIEW</span><h2>${WORKFLOW_LABELS[key]}を確認</h2></div><div class="director-section-actions">${key === 'characters' ? '<button class="btn" id="open-character-inputs">キャラクター設定</button>' : ''}<span class="workflow-status ${workflowStageStatus(project, key)}">${workflowStageStatus(project, key)}</span></div></div>${renderWorkflowArtifact(project, key)}</section><aside class="director-decision"><h2>ユーザー確認</h2>${renderStageReviewActions(project, key)}</aside>`;
+    return `<section class="director-main"><div class="director-section-head"><div><span class="eyebrow">STEP ${index + 1} REVIEW</span><h2>${esc(workflowLabel(project, key))}を確認</h2></div><div class="director-section-actions">${key === 'characters' ? '<button class="btn" id="open-character-inputs">キャラクター設定</button>' : ''}<span class="workflow-status ${workflowStageStatus(project, key)}">${workflowStageStatus(project, key)}</span></div></div>${renderWorkflowArtifact(project, key)}</section><aside class="director-decision"><h2>ユーザー確認</h2>${renderStageReviewActions(project, key)}</aside>`;
   }
   if (index === 4) {
     const ready = approvalReady(project);
-    return `<section class="director-main generation-ready"><span class="eyebrow">VIDEO GENERATION</span><h2>${ready ? 'すべての確認が完了しました' : '生成前の確認が残っています'}</h2><div class="approval-checklist">${WORKFLOW_KEYS.map((key) => `<div class="${workflowStageStatus(project, key) === 'approved' ? 'done' : ''}"><span>${workflowStageStatus(project, key) === 'approved' ? '✓' : '•'}</span><strong>${WORKFLOW_LABELS[key]}</strong><small>${workflowStageStatus(project, key)}</small></div>`).join('')}</div>${renderExecutionConsole(project, true)}</section><aside class="director-decision"><h2>安全ゲート</h2><p>承認 → 全タスクの実測見積り → 上限判定 → 生成 → Phase 6統合の順で進みます。</p>${renderAiSummary(project)}</aside>`;
+    return `<section class="director-main generation-ready"><span class="eyebrow">VIDEO GENERATION</span><h2>${ready ? 'すべての確認が完了しました' : '生成前の確認が残っています'}</h2><div class="approval-checklist">${WORKFLOW_KEYS.map((key) => `<div class="${workflowStageStatus(project, key) === 'approved' ? 'done' : ''}"><span>${workflowStageStatus(project, key) === 'approved' ? '✓' : '•'}</span><strong>${esc(workflowLabel(project, key))}</strong><small>${workflowStageStatus(project, key)}</small></div>`).join('')}</div>${renderExecutionConsole(project, true)}</section><aside class="director-decision"><h2>安全ゲート</h2><p>承認 → 全タスクの実測見積り → 上限判定 → 生成 → Phase 6統合の順で進みます。</p>${renderAiSummary(project)}</aside>`;
   }
   return `<section class="director-main generation-ready"><span class="eyebrow">EDIT & DELIVERY</span><h2>編集画面で仕上げる</h2><p>生成済み素材をタイムラインで調整し、完成動画を書き出します。</p><button class="btn primary" id="open-editor">編集画面を開く</button></section><aside class="director-decision"><h2>現在の状態</h2>${renderAiSummary(project)}</aside>`;
 };
@@ -1153,7 +1176,7 @@ const renderDirector = () => {
     ['01', '企画', workflowStageStatus(p, 'brief'), '方向性・尺・予算'],
     ['02', 'ストーリー', workflowStageStatus(p, 'story'), '脚本と感情の流れ'],
     ['03', 'キャラクター', workflowStageStatus(p, 'characters'), '外見・一貫性'],
-    ['04', '絵コンテ', workflowStageStatus(p, 'storyboard'), '構図・カット・尺'],
+    ['04', usesBlenderPlanning(p) ? 'Blenderプレビズ' : '絵コンテ', workflowStageStatus(p, 'storyboard'), usesBlenderPlanning(p) ? '3Dシーン・カメラ・ブロッキング' : '構図・カット・尺'],
     ['05', '動画生成', executionStageStatus(p), '承認・実測見積り後に開始'],
     ['06', '編集・納品', latestExecution(p)?.status === 'succeeded' || p.assets.out.length ? 'approved' : latestExecution(p)?.status === 'rendering' ? 'running' : 'blocked', '自動統合後にタイムラインで仕上げ'],
   ];
@@ -1199,7 +1222,7 @@ const startWorkflowStep = async (target, feedback = '') => {
       state.project.approvals.stages[target] = { ...(state.project.approvals.stages[target] ?? {}), status: 'running', feedback };
     }
     renderStudio(); schedulePoll();
-    toast(target === 'video' ? '動画生成ワークフローを開始しました' : `${WORKFLOW_LABELS[target]}をAIが作成しています`, 'success');
+    toast(target === 'video' ? '動画生成ワークフローを開始しました' : `${workflowLabel(state.project, target)}をAIが作成しています`, 'success');
   } catch (error) { toast(error.message, 'error'); }
 };
 
@@ -1384,6 +1407,7 @@ const cinemaSceneConfig = (scene, config) => ({
 const renderCinemaPanel = () => {
   const body = $('#right-body'); const p = state.project; const scene = selectedScene();
   const cinema = p.cinema ?? {}; const config = cinema.config ?? {}; const plan = cinema.plan ?? {};
+  const planning = visualPlanning(p);
   const capabilities = state.cinemaCapabilities ?? {}; const sceneConfig = cinemaSceneConfig(scene, config);
   const cast = cinema.library?.cast ?? []; const locations = cinema.library?.locations ?? [];
   const resolutionLabels = Object.fromEntries(Object.entries(capabilities.resolutions ?? {}).map(([id, value]) => [id, `${value.label} · ${value.width}×${value.height}`]));
@@ -1395,6 +1419,7 @@ const renderCinemaPanel = () => {
     : `${plan.generationCount ?? plan.shotCount ?? 0} generations · ${plan.shotCount ?? 0} shots`;
   body.innerHTML = `<div class="cinema-head"><div><span class="eyebrow">CINEMA PRODUCTION MODE</span><strong>HIGSGEN Cinema Control</strong></div><span class="cinema-resolution">${esc(config.resolution ?? '4k')}</span></div>
     <section class="cinema-card"><h3>Production Format</h3><div class="cinema-grid two">
+      <label>ビジュアル設計<select id="c-visual-planning">${optionList(['auto', 'storyboard', 'higgsfield-blender'], planning.requestedMode, { auto: 'Auto', storyboard: 'Storyboard', 'higgsfield-blender': 'Higgsfield for Blender' })}</select><span>${esc(planning.requestedMode === 'auto' ? `判定: ${planning.resolvedMode}` : planning.resolvedMode)} · ${esc(planning.reason || '')}</span></label>
       <label>制作モード<select id="c-mode">${optionList(['cinema-production', 'single-generation'], config.mode, { 'cinema-production': 'Cinema Production', 'single-generation': 'Single Generation' })}</select></label>
       <label>出力解像度<select id="c-resolution">${optionList(Object.keys(capabilities.resolutions ?? { '1080p': {}, '4k': {} }), config.resolution, resolutionLabels)}</select></label>
       <label>目標尺<input id="c-duration" type="number" min="15" max="60" step="1" value="${config.targetDuration ?? 30}"><span>秒</span></label>
@@ -1461,6 +1486,13 @@ const saveCinemaSettings = async () => {
   } : null;
   const sceneInputs = Object.fromEntries(scenes().map((item) => [item.id, item.id === scene?.id ? sceneConfig : item.cinema ?? cinemaSceneConfig(item, current)]));
   try {
+    const requestedPlanningMode = $('#c-visual-planning').value;
+    if (requestedPlanningMode !== visualPlanning(state.project).requestedMode) {
+      const planningResult = await api(`/api/projects/${state.project.slug}/visual-planning`, { method: 'POST', body: JSON.stringify({ mode: requestedPlanningMode }) });
+      state.project.visualPlanning = planningResult.visualPlanning;
+      state.project.storyboard.visualPlanning = planningResult.visualPlanning;
+      state.project.approvals = planningResult.approvals;
+    }
     const result = await api(`/api/projects/${state.project.slug}/cinema`, { method: 'POST', body: JSON.stringify({ config, scenes: sceneInputs }) });
     state.timeline = result.timeline; state.project.timeline = clone(result.timeline); state.project.cinema = result.cinema;
     setDirty(false); renderStudio(); state.rightTab = 'cinema'; renderRightDock();
@@ -1562,7 +1594,7 @@ const renderAiRequest = (request) => `<div class="request-row request-${request.
 
 const renderReviewContent = (p, compact = false) => {
   const productionSteps = [
-    ...WORKFLOW_KEYS.map((key) => ({ key, label: WORKFLOW_LABELS[key], status: workflowStageStatus(p, key) })),
+    ...WORKFLOW_KEYS.map((key) => ({ key, label: workflowLabel(p, key), status: workflowStageStatus(p, key) })),
     { key: 'shotlist', label: '生成準備', status: shotlistStageStatus(p) },
     { key: 'video', label: '見積り・動画生成', status: executionStageStatus(p) },
     { key: 'edit', label: '編集・書き出し', status: p.assets?.out?.length ? 'approved' : p.generation === 'done' ? 'pending' : 'blocked' },
@@ -2111,7 +2143,8 @@ const openNewProject = (seed = {}) => {
     <fieldset class="wide character-create-options"><legend>登場キャラクター（最大8人）</legend><p>共有ライブラリの登録済みElementを再利用するか、名前・人物像・ベース画像を設定できます。参照画像からCodex Image2が同一人物を維持した3パネルのキャラクターシートを作成します。</p><div id="character-create-list"></div><button id="add-character" type="button" class="btn">＋ キャラクターを追加</button></fieldset>
     <fieldset class="wide cinema-create-options"><legend>制作方式</legend><label>モード<select name="productionMode"><option value="single-generation">Single Generation</option><option value="cinema-production">Cinema Production</option></select></label><label>目標尺<input name="cinemaDuration" type="number" min="15" max="60" step="1" value="30"><span>秒（Cinema時）</span></label><label>納品解像度<select name="resolution"><option value="1080p">Full HD</option><option value="4k" selected>4K Delivery</option></select></label><label>Montage Pacing<select name="pacing"><option value="single-shot">Single Shot</option><option value="calm">Calm</option><option value="dynamic" selected>Dynamic</option><option value="chaotic">Chaotic</option></select></label></fieldset>
     <fieldset class="wide"><legend>AI動画エンジン</legend>${Object.entries(state.engines).map(([id, engine]) => `<label class="engine-option"><input type="radio" name="engine" value="${id}" ${id === 'auto' ? 'checked' : ''}><span><strong>${id === 'auto' ? '✦ おまかせ' : engine.model}</strong><small>${esc(engine.label)}</small></span></label>`).join('')}</fieldset>
-    <fieldset class="wide storyboard-options"><legend>絵コンテの確認形式</legend><label class="engine-option"><input type="radio" name="storyboardMode" value="text"><span><strong>文字のみ</strong><small>カット、カメラ、芝居、尺を文章で確認</small></span></label><label class="engine-option"><input type="radio" name="storyboardMode" value="image"><span><strong>画像のみ</strong><small>Codexが全シーンを1枚の絵コンテに作画</small></span></label><label class="engine-option"><input type="radio" name="storyboardMode" value="both" checked><span><strong>文字＋画像</strong><small>画と演出指示を並べて確認（おすすめ）</small></span></label><p>画像モードでも、動画生成に必要な構造化カットデータは内部で保持します。</p></fieldset>
+    <fieldset class="wide visual-planning-options"><legend>ビジュアル設計モード</legend><label class="engine-option"><input type="radio" name="visualPlanningMode" value="auto" checked><span><strong>✦ Auto</strong><small>3D空間・カメラ・ブロッキングが有効ならBlender、それ以外は絵コンテ</small></span></label><label class="engine-option"><input type="radio" name="visualPlanningMode" value="storyboard"><span><strong>Storyboard</strong><small>従来の文字・画像絵コンテで構図と演技を確認</small></span></label><label class="engine-option"><input type="radio" name="visualPlanningMode" value="higgsfield-blender"><span><strong>Higgsfield for Blender</strong><small>編集可能な3Dシーン、カメラ軌道、人物ブロッキングで確認</small></span></label><p>歌唱MVや承認済み開始フレームが必須の案件は、安全のためStoryboardへフォールバックします。</p></fieldset>
+    <fieldset class="wide storyboard-options"><legend>Storyboardへ切り替わった場合の確認形式</legend><label class="engine-option"><input type="radio" name="storyboardMode" value="text"><span><strong>文字のみ</strong><small>カット、カメラ、芝居、尺を文章で確認</small></span></label><label class="engine-option"><input type="radio" name="storyboardMode" value="image"><span><strong>画像のみ</strong><small>Codexが全シーンを1枚の絵コンテに作画</small></span></label><label class="engine-option"><input type="radio" name="storyboardMode" value="both" checked><span><strong>文字＋画像</strong><small>画と演出指示を並べて確認（おすすめ）</small></span></label><p>Higgsfield for Blenderでは、この設定の代わりにviewportまたはplayblastを承認します。</p></fieldset>
     <div class="wide check-row"><label><input type="checkbox" name="dialogue" checked> セリフあり</label><label><input type="checkbox" name="narration"> ナレーション</label></div>
     <label>言語<input name="language" value="日本語"></label><label>クレジット上限<input name="creditLimit" type="number" value="100"></label>
     <button class="btn primary wide" type="submit">プロジェクトを作成</button>
@@ -2267,7 +2300,7 @@ const loadProjects = async () => {
   } catch {
     throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
   }
-  if (health.apiVersion !== 22) throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
+  if (health.apiVersion !== 23) throw new Error('UIとサーバーのバージョンが一致しません。HIGSGENサーバーを再起動してください');
   const [projects, engines, balance, platformStatus, higgsfield, marketing] = await Promise.all([api('/api/projects'), api('/api/engines'), api('/api/balance'), api('/api/platform/status'), api('/api/higgsfield/status'), api('/api/marketing')]);
   const castLibrary = await api(`/api/platform/workspaces/${encodeURIComponent(platformStatus.defaults.workspaceId)}/cast`);
   state.projects = projects.projects; state.engines = engines.engines; state.cinemaCapabilities = engines.cinema ?? {}; state.balance = balance; state.higgsfield = higgsfield;

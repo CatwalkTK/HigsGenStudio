@@ -32,6 +32,13 @@ Shot 3 ({{X}}s): ...
 {{スタイルキーワード（brief.md）}}
 ```
 
+## Higgsfield for Blenderプレビズ（該当時）
+
+- **正本**: `blender-plan.json`
+- 各Shotの先頭にscene scale、subject blocking、camera position / rotation / target、焦点距離、
+  movement、motion intensity、keyframesを`cameraDirective`として入れる。
+- viewport/playblastは承認証跡であり、動画生成の`start_image`へ自動流用しない。
+
 <!-- 記入ルール:
   - Shot の秒数合計 = duration に厳密一致
   - キャラの外見長文は書かない（canonical role `image` が担保）。識別子は毎ショット同一表記

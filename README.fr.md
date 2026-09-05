@@ -55,6 +55,7 @@ Enregistrer produit et casting → Choisir un concept → Brief → Récit → P
 |------|-------------|----------|
 | Réalisation, scénario, prompts | **Claude Code** | Brief, récit, décisions de production, revue et contrôle du flux |
 | Personnages et storyboards | **Codex CLI + gpt-image-2** | Images raster locales donnant priorité à la source enregistrée |
+| Prévisualisation 3D | **Higgsfield Bridge + Blender** | Décors modifiables, blocking spatial, transformations caméra et images clés |
 | Génération vidéo | **Higgsfield MCP** | Vidéo uniquement, avec références de départ, produit, Cast, Location et audio |
 | Montage et audio | **ffmpeg / workers locaux** | Assemblage, remplacement audio, transformations et export |
 
@@ -75,6 +76,25 @@ Le moteur fixe la durée ; l'IA répartit librement les secondes entre les plans
 Le **mode automatique** choisit le moteur selon la présence de dialogues : avec dialogues il retient
 Seedance 2.0 (audio natif), sans dialogues MiniMax H3 (2K, le moins cher). Si le récit fait
 finalement apparaître des dialogues, Claude réapplique la même règle.
+
+---
+
+## Conception visuelle Higgsfield for Blender
+
+Au 02-09-2026, le nom officiel est **[Higgsfield for Blender](https://higgsfield.ai/plugins/blender)**.
+La connexion agent passe par **Higgsfield Bridge** (`https://bridge.higgsfield.ai/mcp`), séparément du MCP
+Higgsfield standard utilisé pour la génération vidéo payante. Consultez le
+[guide officiel](https://higgsfield.ai/blog/higgsfield-blender-plugin) pour l'installation et les versions prises en charge.
+
+Les nouvelles productions proposent **Auto / Storyboard / Higgsfield for Blender**. Auto choisit Blender lorsque
+l'espace 3D modifiable, l'échelle du décor, le blocking ou les trajectoires caméra facilitent la validation. Il revient
+au Storyboard pour les clips chantés, l'image initiale obligatoire en Marketing, les créations 2D/typographiques et
+la validation détaillée du visage ou du lip-sync. Les anciens projets sans mode restent en Storyboard.
+
+Le parcours Blender conserve un `.blend`, des vues viewport ou playblasts par scène et `blender-plan.json`.
+La validation vérifie ces fichiers, la durée, le décor et le blocking. Position, rotation, cible, focale et images clés
+de caméra sont converties en directives de génération. Les décisions, changements, aperçus et validations sont consignés
+dans `_ui/audit.jsonl`.
 
 ---
 

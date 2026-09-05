@@ -67,8 +67,9 @@ test('headless character and storyboard workers can launch the required Codex CL
   const workerArgs = server.slice(server.indexOf('const headlessClaudeArgs'), server.indexOf('const startHeadlessRun'));
   const spawnBlock = server.slice(server.indexOf('const startHeadlessRun'), server.indexOf("proc.on('close', async (code)"));
 
-  assert.match(workerArgs, /new Set\(\['characters', 'storyboard'\]\)/);
+  assert.match(workerArgs, /target === 'characters'[\s\S]*target === 'storyboard'/);
   assert.match(workerArgs, /--allowedTools[\s\S]*Bash\(codex \*\)/);
+  assert.match(workerArgs, /mcp__HiggsfieldBridge__\*/);
   assert.match(spawnBlock, /headlessClaudeArgs\(workflowPrompt\(slug, target, feedback, executionId\), target\)/);
 });
 
@@ -172,6 +173,21 @@ test('storyboard image mode automatically runs the Codex Image2 worker before re
   assert.match(server, /assertStoryboardSheetPng/);
   assert.match(app, /絵コンテ本文は完成しています。画像シートを再生成してください/);
   assert.match(style, /\.editor-flow-step-body \.storyboard-artifact\.mode-both\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+});
+
+test('visual planning UI exposes Auto, Storyboard, and Higgsfield for Blender with an auditable approval preview', async () => {
+  const app = await readFile('ui/public/app.js', 'utf8');
+  const server = await readFile('ui/server.mjs', 'utf8');
+  const mcp = await readJson('.mcp.json');
+
+  assert.match(app, /name="visualPlanningMode" value="auto" checked/);
+  assert.match(app, /name="visualPlanningMode" value="storyboard"/);
+  assert.match(app, /name="visualPlanningMode" value="higgsfield-blender"/);
+  assert.match(app, /HIGGSFIELD FOR BLENDER[\s\S]*blender-preview-grid/);
+  assert.match(server, /api\/projects[\s\S]*visual-planning/);
+  assert.match(server, /visual-planning\.mode-changed/);
+  assert.match(server, /approval\.updated/);
+  assert.equal(mcp.mcpServers.HiggsfieldBridge.url, 'https://bridge.higgsfield.ai/mcp');
 });
 
 test('active workflow jobs override transient approval files and show visible progress', async () => {

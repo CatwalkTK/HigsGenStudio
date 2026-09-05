@@ -55,6 +55,7 @@ Register product and cast → Choose an ad concept → Brief → Story → Chara
 |------|-------|------------------|
 | Director, writer, prompts | **Claude Code** | Brief, story, production decisions, review, and workflow control |
 | Characters and storyboards | **Codex CLI + gpt-image-2** | Local raster stills that prioritise the registered source image |
+| 3D previs | **Higgsfield Bridge + Blender** | Editable sets, spatial blocking, camera transforms, and keyframes |
 | Video generation | **Higgsfield MCP** | Video generation only, using start, product, Cast, Location, and audio references |
 | Editing and audio | **ffmpeg / local workers** | Clip assembly, audio replacement, transforms, and export |
 
@@ -75,6 +76,25 @@ The engine fixes the runtime; the AI decides how to distribute seconds across cu
 **Auto mode** picks the engine from whether the piece has dialogue: with dialogue it uses
 Seedance 2.0 (native audio), without dialogue it uses MiniMax H3 (2K, cheapest). If the story
 turns out to need dialogue after all, Claude re-resolves the engine with the same rule.
+
+---
+
+## Higgsfield for Blender visual planning
+
+As of 2026-09-02, the official feature name is **[Higgsfield for Blender](https://higgsfield.ai/plugins/blender)**.
+Its agent connection uses **Higgsfield Bridge** (`https://bridge.higgsfield.ai/mcp`), separately from the
+standard Higgsfield MCP used for paid video generation. See the
+[official setup guide](https://higgsfield.ai/blog/higgsfield-blender-plugin) for supported Blender versions and installation.
+
+New productions expose **Auto / Storyboard / Higgsfield for Blender**. Auto selects Blender when editable 3D
+space, set scale, subject blocking, or camera paths add review value. It falls back to Storyboard for singing
+music videos, Marketing start-frame requirements, 2D/typographic work, and detailed facial or lip-sync review.
+Existing productions without a mode remain on Storyboard.
+
+The Blender path stores an editable `.blend`, per-scene viewport images or playblasts, and `blender-plan.json`.
+Approval verifies those files, scene duration, set geometry, and blocking. Camera position, rotation, target,
+focal length, and keyframes are compiled into generation directives. Mode decisions, changes, preview readiness,
+and approvals are appended to `_ui/audit.jsonl`.
 
 ---
 
