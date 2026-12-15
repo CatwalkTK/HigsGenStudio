@@ -23,7 +23,7 @@ if [ -e "$PROJECT" ]; then
   exit 1
 fi
 
-mkdir -p "$PROJECT"/{assets/{characters,frames,blender-previs,clips,audio},out,_codex}
+mkdir -p "$PROJECT"/{assets/{characters,frames,clips,audio},out,_codex}
 
 for f in brief story characters storyboard shotlist ledger; do
   cp "$TEMPLATES/$f.md" "$PROJECT/$f.md"

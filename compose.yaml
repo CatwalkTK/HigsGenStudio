@@ -2,15 +2,35 @@ services:
   higsgen:
     build: .
     ports:
-      - "${HIGSGEN_PORT:-4649}:4649"
+      - "127.0.0.1:${HIGSGEN_PORT:-4650}:4650"
     environment:
-      PORT: 4649
-      HIGSGEN_API_KEY: ${HIGSGEN_API_KEY:?set HIGSGEN_API_KEY in .env}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
-      HIGSGEN_SECURE_COOKIE: ${HIGSGEN_SECURE_COOKIE:-false}
+      PORT: 4650
+      HIGSGEN_HOST: 0.0.0.0
+      HIGSGEN_AUTH_MODE: local
+      CLAUDE_CONFIG_DIR: /data/claude
+      CODEX_HOME: /data/codex
     volumes:
       - ./projects:/app/projects
       - ./state:/app/state
-      - ${CLAUDE_CONFIG_DIR:-${HOME}/.claude}:/claude-config:ro
+      - claudeconfig:/data/claude
+      - codexconfig:/data/codex
+      - higgsfieldconfig:/data/higgsfield
+      - type: bind
+        source: ${SHARED_AGENT_MEMORY_FILE:-./CLAUDE.md}
+        target: /data/claude/CLAUDE.md
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SHARED_AGENT_MEMORY_FILE:-./CLAUDE.md}
+        target: /data/codex/AGENTS.md
+        read_only: true
+        bind:
+          create_host_path: false
     init: true
     restart: unless-stopped
+
+volumes:
+  claudeconfig:
+  codexconfig:
+  higgsfieldconfig:

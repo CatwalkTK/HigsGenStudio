@@ -1,5 +1,5 @@
 export const EXECUTION_ACTIVE_STATUSES = ['quoting', 'needs-approval', 'queued', 'generating', 'rendering'];
-export const EXECUTION_TERMINAL_STATUSES = ['succeeded', 'failed', 'cancelled'];
+export const EXECUTION_TERMINAL_STATUSES = ['succeeded', 'failed', 'cancelled', 'needs-credits'];
 export const TASK_STATUSES = ['awaiting-quote', 'quoted', 'queued', 'running', 'succeeded', 'failed', 'cancelled'];
 
 const finite = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
@@ -39,11 +39,6 @@ const taskPayload = (plan, shot, segmentIndex, duration) => {
   language: plan.language ?? '',
   action: shot?.action ?? plan.shots.map((item) => item.action).filter(Boolean).join('\n'),
   camera: shot?.camera ?? null,
-  blenderPrevis: shot
-    ? shot.blenderPrevis ?? null
-    : plan.shots.some((item) => item.blenderPrevis)
-      ? plan.shots.map((item) => item.blenderPrevis).filter(Boolean)
-      : null,
   castIds: shot?.castIds ?? [...new Set(plan.shots.flatMap((item) => item.castIds ?? []))],
   locationId: shot?.locationId ?? null,
   locationIds: shot ? (shot.locationId ? [shot.locationId] : []) : [...new Set(plan.shots.map((item) => item.locationId).filter(Boolean))],
@@ -96,6 +91,7 @@ export const buildGenerationTasks = (plan) => {
 
 export const summarizeExecution = (execution, tasks) => {
   const generationTasks = tasks.filter((task) => task.type.startsWith('generate-'));
+  const reusedCount = generationTasks.filter((task) => task.result?.reusedFromTaskId).length;
   const renderTask = tasks.find((task) => task.type === 'render-final') ?? null;
   const quoted = generationTasks.filter((task) => task.quote?.live === true);
   const completed = generationTasks.filter((task) => task.status === 'succeeded');
@@ -103,11 +99,12 @@ export const summarizeExecution = (execution, tasks) => {
   const actualCredits = completed.reduce((total, task) => total + finite(task.result?.credits), 0);
   return {
     ...execution,
-    quoteProgress: { completed: quoted.length, total: generationTasks.length },
+    reusedCount,
+    quoteProgress: { completed: quoted.length, total: generationTasks.length - reusedCount },
     generationProgress: { completed: completed.length, total: generationTasks.length },
     quotedCredits: Math.round(quotedCredits * 1000) / 1000,
     actualCredits: Math.round(actualCredits * 1000) / 1000,
-    overLimit: quoted.length === generationTasks.length && quotedCredits > execution.creditLimit,
+    overLimit: quoted.length + reusedCount === generationTasks.length && quotedCredits > execution.creditLimit,
     renderTask,
     tasks,
   };

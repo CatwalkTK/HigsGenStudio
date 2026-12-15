@@ -1,8 +1,5 @@
 # Codex 委譲手順（Phase 2a キャラ設計 / Phase 3 絵コンテ）
 
-この手順はPhase 3の`resolvedMode: storyboard`だけに使う。`higgsfield-blender`はCodex Image2へ
-委譲せず、`references/phases.md`のHiggsfield Bridge経路に従う。
-
 Codex CLI（`codex`）を非対話モードで実行し、設計文書と `gpt-image-2` のローカル静止画を書かせる。
 Claude は指揮官として「プロンプト準備 → 実行 → レビュー → 差し戻し/承認」を行う。
 

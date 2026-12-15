@@ -1,10 +1,13 @@
-import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { appendFile, lstat, mkdir, open, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { dialogueLanguageLock } from './dialogue-language.mjs';
+import { creditAmount, readBilling, remainingCredits } from './credits.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { buildGenerationTasks, EXECUTION_TERMINAL_STATUSES } from './execution.mjs';
 
 const ELEMENT_MODELS = new Set(['seedance_2_0', 'cinematic_studio_video_v2', 'cinematic_studio_3_0', 'kling3_0']);
 const SAFE_ID = /[^a-zA-Z0-9_-]+/g;
@@ -19,7 +22,7 @@ const jsonRead = async (file, fallback) => {
 
 const jsonWrite = async (file, value) => {
   await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
+  const temporary = `${file}.${randomUUID()}.tmp`;
   await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
   await rename(temporary, file);
 };
@@ -213,10 +216,14 @@ const download = async (url, target, fetchImpl) => {
   if (!response.ok || !response.body) throw new Error(`生成動画のダウンロードに失敗しました (${response.status})`);
   await mkdir(path.dirname(target), { recursive: true });
   const temporary = `${target}.${process.pid}.part`;
-  await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary));
+  const hash = createHash('sha256');
+  const stream = Readable.fromWeb(response.body);
+  stream.on('data', (chunk) => hash.update(chunk));
+  await pipeline(stream, createWriteStream(temporary));
   const info = await stat(temporary);
   if (!info.isFile() || info.size === 0) throw new Error('ダウンロードした生成動画が空です');
   await rename(temporary, target);
+  return hash.digest('hex');
 };
 
 const outputPathFor = (root, task) => {
@@ -227,6 +234,71 @@ const outputPathFor = (root, task) => {
   const shot = String(task.payload?.shotId ?? 'shot').replace(SAFE_ID, '-').slice(0, 100);
   const segment = String(Number(task.payload?.segmentIndex ?? 0) + 1).padStart(2, '0');
   return `projects/${slug}/assets/clips/shots/${order}-${shot}-${segment}.mp4`;
+};
+
+// A completed production is a boundary: never reuse its clips for an intentional new take.
+const intactClip = async (root, task, verifyHash) => {
+  const { result, checkpoint, quote } = task;
+  if (!result?.ledgerRecorded || !result.jobId || checkpoint?.jobId !== result.jobId ||
+      !quote?.requestHash || checkpoint.requestHash !== quote.requestHash ||
+      result.localPath !== outputPathFor(root, task)) return false;
+  const file = workspacePath(root, result.localPath);
+  if (!file) return false;
+  try {
+    const info = await lstat(file);
+    if (!info.isFile() || !info.size || !(info.mtimeMs <= Date.parse(task.finishedAt) + 1000)) return false;
+    if (await realpath(file) !== path.resolve(await realpath(root), result.localPath)) return false;
+    if (result.sha256) {
+      if (!verifyHash) return true;
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(file)) hash.update(chunk);
+      return hash.digest('hex') === result.sha256;
+    }
+    // Jobs predating content hashes must still have an unmodified MP4 on disk.
+    const handle = await open(file, 'r');
+    try {
+      const header = Buffer.alloc(8);
+      await handle.read(header, 0, header.length, 0);
+      return header.toString('ascii', 4) === 'ftyp';
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+};
+
+export const cinemaRetry = async ({ root, slug, plan, executions, verifyHash = false }) => {
+  const sources = new Map();
+  const history = [];
+  for (const execution of executions) {
+    if (!['failed', 'cancelled', 'needs-credits'].includes(execution.status)) break;
+    history.push(...execution.tasks.filter((task) => task.type.startsWith('generate-') && task.quote?.live));
+  }
+  if (!history.length || !plan) return { sources, summary: null };
+  const definitions = buildGenerationTasks(plan);
+  let estimatedCredits = 0;
+  for (const definition of definitions) {
+    const payload = JSON.parse(JSON.stringify(definition.payload));
+    const matches = history.filter((task) => {
+      if (task.order !== definition.order || task.type !== definition.type) return false;
+      const { projectSlug, outputDirectory, ...previous } = task.payload;
+      return projectSlug === slug && isDeepStrictEqual(payload, previous);
+    });
+    const source = matches.find((task) => task.status === 'succeeded');
+    if (source && await intactClip(root, source, verifyHash)) {
+      sources.set(definition.order, source);
+      continue;
+    }
+    const cost = creditAmount(matches[0]?.quote.credits);
+    estimatedCredits = estimatedCredits === null || cost === null ? null : estimatedCredits + cost;
+  }
+  const summary = {
+    reusedCount: sources.size,
+    remainingCount: definitions.length - sources.size,
+    estimatedCredits: estimatedCredits === null ? null : Math.round(estimatedCredits * 1000) / 1000,
+  };
+  return { sources, summary };
 };
 
 const appendLedger = async ({ root, task, request, jobId, credits, status, url, localPath, refs, note }) => {
@@ -262,9 +334,8 @@ const appendLedger = async ({ root, task, request, jobId, credits, status, url, 
   return entry;
 };
 
-const writeBalance = async (root, value) => {
-  const credits = Number(value?.credits);
-  if (!Number.isFinite(credits)) return;
+export const writeBalance = async (root, value) => {
+  const credits = creditAmount(value?.credits);
   await jsonWrite(path.join(root, 'state', 'balance.json'), {
     credits,
     subscriptionPlanType: value?.subscription_plan_type ?? null,
@@ -291,13 +362,34 @@ export class HiggsfieldExecutionWorker {
   async run(executionId, { signal } = {}) {
     const userId = this.service.localUserId;
     let execution = await this.service.getCinemaExecution(executionId, userId);
-    if (execution.status === 'needs-approval' || ['succeeded', 'failed', 'cancelled'].includes(execution.status)) return execution;
+    if (execution.status === 'needs-approval' || EXECUTION_TERMINAL_STATUSES.includes(execution.status)) return execution;
     const productionId = execution.productionId;
     const slug = execution.tasks.find((task) => task.payload?.projectSlug)?.payload.projectSlug;
     if (!slug) throw new Error('生成実行にprojectSlugがありません');
     const registry = new MediaRegistry(path.join(this.root, 'projects', slug, '_ui', 'higgsfield-media.json'));
     const session = await this.runtime.session();
     try {
+      if (execution.status === 'quoting' && execution.planSnapshot) {
+        const history = await this.service.listCinemaExecutions(productionId, userId);
+        const { sources } = await cinemaRetry({
+          root: this.root, slug, plan: execution.planSnapshot, verifyHash: true,
+          executions: history.filter((item) => item.id !== executionId),
+        });
+        const matches = [];
+        for (const task of execution.tasks.filter((item) => item.status === 'awaiting-quote')) {
+          const source = sources.get(task.order);
+          if (!source) continue;
+          if (signal?.aborted) return this.service.cancelCinemaExecution(executionId, userId);
+          try {
+            const prepared = await this.prepareTask(task, session, registry);
+            const hash = requestHash(prepared.request);
+            if (hash === source.quote.requestHash) matches.push({ taskId: task.id, sourceId: source.id, requestHash: hash });
+          } catch (error) {
+            return this.service.failCinemaExecution(executionId, error.message, userId);
+          }
+        }
+        if (matches.length) execution = await this.service.reuseExecutionTasks(executionId, matches, userId);
+      }
       for (const task of execution.tasks.filter((item) => item.status === 'awaiting-quote')) {
         if (signal?.aborted) return this.service.cancelCinemaExecution(executionId, userId);
         try {
@@ -323,7 +415,20 @@ export class HiggsfieldExecutionWorker {
       const taskType = execution.planSnapshot.mode === 'single-generation' ? 'generate-master' : 'generate-shot';
       for (;;) {
         if (signal?.aborted) return this.service.cancelCinemaExecution(executionId, userId);
-        const claimed = await this.service.claimExecutionTask({ productionId, type: taskType, workerId: 'higsgen-higgsfield-mcp' }, userId);
+        const next = execution.tasks.find((item) => item.status === 'queued' && item.type === taskType);
+        if (!next) break;
+        // An existing provider job must be collected even if its charge exhausted the balance.
+        if (!next.checkpoint?.jobId) {
+          const required = remainingCredits(execution);
+          const { account } = await readBilling(session).catch(() => ({ account: null }));
+          const available = account?.credits ?? null;
+          await writeBalance(this.root, account);
+          if (available === null || available < required) {
+            const reason = available === null ? '残高を確認できないため生成を保留しました' : 'Higgsfieldの残高が不足しています';
+            return this.service.failCinemaExecution(executionId, reason, userId, { available, required });
+          }
+        }
+        const claimed = await this.service.claimExecutionTask({ productionId, executionId, type: taskType, workerId: 'higsgen-higgsfield-mcp' }, userId);
         if (!claimed) break;
         const task = claimed.task;
         let jobId = String(task.checkpoint?.jobId ?? '');
@@ -348,7 +453,7 @@ export class HiggsfieldExecutionWorker {
             ? submitted
             : await session.waitForVideo(jobId, { signal });
           const localPath = outputPathFor(this.root, task);
-          await download(completed.resultUrl, workspacePath(this.root, localPath), this.fetch);
+          const sha256 = await download(completed.resultUrl, workspacePath(this.root, localPath), this.fetch);
           await appendLedger({
             root: this.root,
             task,
@@ -363,7 +468,7 @@ export class HiggsfieldExecutionWorker {
           });
           execution = await this.service.completeExecutionTask(task.id, {
             status: 'succeeded',
-            result: { jobId, ledgerRecorded: true, localPath, credits: Number(task.quote?.credits ?? 0), url: completed.resultUrl },
+            result: { jobId, ledgerRecorded: true, localPath, sha256, credits: Number(task.quote?.credits ?? 0), url: completed.resultUrl },
           }, userId);
         } catch (error) {
           if (jobId && !error.remoteTerminal && !signal?.aborted) {
@@ -393,8 +498,8 @@ export class HiggsfieldExecutionWorker {
           return execution;
         }
       }
-      const balance = await session.balance();
-      await writeBalance(this.root, balance);
+      const billing = await readBilling(session).catch(() => null);
+      await writeBalance(this.root, billing?.account);
       return this.service.getCinemaExecution(executionId, userId);
     } finally {
       await session.close();

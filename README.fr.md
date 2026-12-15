@@ -55,7 +55,6 @@ Enregistrer produit et casting → Choisir un concept → Brief → Récit → P
 |------|-------------|----------|
 | Réalisation, scénario, prompts | **Claude Code** | Brief, récit, décisions de production, revue et contrôle du flux |
 | Personnages et storyboards | **Codex CLI + gpt-image-2** | Images raster locales donnant priorité à la source enregistrée |
-| Prévisualisation 3D | **Higgsfield Bridge + Blender** | Décors modifiables, blocking spatial, transformations caméra et images clés |
 | Génération vidéo | **Higgsfield MCP** | Vidéo uniquement, avec références de départ, produit, Cast, Location et audio |
 | Montage et audio | **ffmpeg / workers locaux** | Assemblage, remplacement audio, transformations et export |
 
@@ -79,29 +78,10 @@ finalement apparaître des dialogues, Claude réapplique la même règle.
 
 ---
 
-## Conception visuelle Higgsfield for Blender
-
-Au 02-09-2026, le nom officiel est **[Higgsfield for Blender](https://higgsfield.ai/plugins/blender)**.
-La connexion agent passe par **Higgsfield Bridge** (`https://bridge.higgsfield.ai/mcp`), séparément du MCP
-Higgsfield standard utilisé pour la génération vidéo payante. Consultez le
-[guide officiel](https://higgsfield.ai/blog/higgsfield-blender-plugin) pour l'installation et les versions prises en charge.
-
-Les nouvelles productions proposent **Auto / Storyboard / Higgsfield for Blender**. Auto choisit Blender lorsque
-l'espace 3D modifiable, l'échelle du décor, le blocking ou les trajectoires caméra facilitent la validation. Il revient
-au Storyboard pour les clips chantés, l'image initiale obligatoire en Marketing, les créations 2D/typographiques et
-la validation détaillée du visage ou du lip-sync. Les anciens projets sans mode restent en Storyboard.
-
-Le parcours Blender conserve un `.blend`, des vues viewport ou playblasts par scène et `blender-plan.json`.
-La validation vérifie ces fichiers, la durée, le décor et le blocking. Position, rotation, cible, focale et images clés
-de caméra sont converties en directives de génération. Les décisions, changements, aperçus et validations sont consignés
-dans `_ui/audit.jsonl`.
-
----
-
 ## L'interface — HIGSGEN Studio
 
 ```bash
-node ui/server.mjs   # → http://localhost:4649
+node ui/server.mjs   # → http://localhost:4650
 ```
 
 Une disposition de montage non linéaire façon Final Cut.
@@ -220,7 +200,7 @@ Phase 6  Montage (timeline / ffmpeg)  → out/           mixage audio, ajustemen
 
 ### Prérequis
 
-- **Node.js 18+** — serveur UI et client officiel Higgsfield CLI/MCP
+- **Node.js 22+** — serveur UI et client officiel Higgsfield CLI/MCP
 - **Claude Code** — orchestration de la production
 - **Compte Higgsfield** — connexion OAuth depuis Studio ; des crédits sont nécessaires
 - **Codex CLI** (`codex`) — requis pour générer les images de personnages et de storyboard
@@ -229,10 +209,10 @@ Phase 6  Montage (timeline / ffmpeg)  → out/           mixage audio, ajustemen
 ### Démarrage
 
 ```bash
-git clone https://github.com/CatwalkTK/HigsGenSutudio.git
-cd HigsGenSutudio
+git clone https://github.com/CatwalkTK/HigsGenStudio.git
+cd HigsGenStudio
 npm install
-npm start                 # → http://localhost:4649
+npm start                 # → http://localhost:4650
 ```
 
 Sous macOS, double-cliquez sur [start-higsgen.command](start-higsgen.command) pour démarrer et sur
@@ -268,7 +248,7 @@ FFmpeg et Chromium. Les statistiques par organisation sont exposées par
 
 ### Option 1 — depuis l'interface (recommandé)
 
-1. Lancez `npm start`, ouvrez http://localhost:4649 et connectez-vous à Higgsfield
+1. Lancez `npm start`, ouvrez http://localhost:4650 et connectez-vous à Higgsfield
 2. Dans Marketing, choisissez « Nouveau », configurez produit, promesse, durée et interprète, puis convertissez un concept en production
 3. Dans l'espace Réalisateur, validez dans l'ordre brief, récit, personnages et storyboard
 4. Dans la console, vérifiez l'estimation réelle et le plafond de crédits, puis lancez Higgsfield

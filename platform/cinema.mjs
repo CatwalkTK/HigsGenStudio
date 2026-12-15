@@ -1,5 +1,4 @@
 import { normalizeVoiceConsistency, voiceReferenceInputs } from './voice-consistency.mjs';
-import { blenderCameraDirective } from './visual-planning.mjs';
 
 export const CINEMA_RESOLUTIONS = {
   '1080p': { width: 1920, height: 1080, label: 'Full HD' },
@@ -108,7 +107,6 @@ export const compileCameraDirective = (sceneCinema, productionConfig, context = 
     context.cast?.length ? `cast lock: ${context.cast.map((item) => item.name).join(', ')}` : '',
     locks.length ? `continuity locks: ${locks.join(', ')}` : '',
     sceneCinema?.continuityNote ? `continuity note: ${sceneCinema.continuityNote}` : '',
-    context.blenderPrevis ? blenderCameraDirective(context.blenderPrevis) : '',
   ].filter(Boolean).join('. ');
 
   const warnings = [];
@@ -190,11 +188,7 @@ export const createCinemaPlan = ({ production, sequences, config: inputConfig, m
     const selectedCast = sceneCinema.castIds.map((id) => castsById.get(id)).filter(Boolean);
     const cast = selectedCast.length || config.mode !== 'single-generation' ? selectedCast : productionCast;
     const location = sceneCinema.locationId ? locationsById.get(sceneCinema.locationId) : null;
-    const blenderPrevis = shot.metadata?.blender ?? null;
-    const cameraSource = blenderPrevis?.camera
-      ? { ...sceneCinema, camera: { ...sceneCinema.camera, ...blenderPrevis.camera } }
-      : sceneCinema;
-    const camera = compileCameraDirective(cameraSource, config, { cast, location, hasDialogue, blenderPrevis });
+    const camera = compileCameraDirective(sceneCinema, config, { cast, location, hasDialogue });
     const voiceReferences = hasVoiceDialogue ? voiceReferenceInputs(voiceConsistency, {
       dialogue: shot.metadata?.dialogue,
       cast,
@@ -233,7 +227,6 @@ export const createCinemaPlan = ({ production, sequences, config: inputConfig, m
       voiceProfileIds: voiceReferences.map((item) => item.id),
       camera: camera.camera,
       cameraDirective: camera.directive,
-      blenderPrevis,
       warnings: camera.warnings,
     };
   });

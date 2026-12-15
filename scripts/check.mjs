@@ -20,9 +20,10 @@ for (const file of files.sort()) {
     process.exit(result.status || 1);
   }
 }
-const diff = spawnSync('git', ['diff', '--check'], { encoding: 'utf-8' });
+const isGit = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf-8' }).status === 0;
+const diff = isGit ? spawnSync('git', ['diff', '--check'], { encoding: 'utf-8' }) : { status: 0 };
 if (diff.status !== 0) {
   process.stderr.write(diff.stdout || diff.stderr);
   process.exit(diff.status || 1);
 }
-console.log(`Syntax and whitespace checks passed for ${files.length} JavaScript files.`);
+console.log(`Syntax checks passed for ${files.length} JavaScript files. ${isGit ? 'Git whitespace check passed.' : 'No Git checkout; diff check is not applicable.'}`);

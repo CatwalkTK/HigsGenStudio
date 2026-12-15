@@ -29,3 +29,4 @@ npm-debug.log*
 .higsgen.pid
 .higsgen.log
 .higsgen-higgsfield-auth.log
+.playwright-cli/

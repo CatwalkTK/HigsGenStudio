@@ -1,3 +1,4 @@
+import { copyFile, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 export const MARKETING_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
@@ -40,6 +41,23 @@ export const detectMarketingImageType = (buffer) => {
 export const marketingImageTypesMatch = (extension, detected) => {
   const normalizedExtension = extension === '.jpeg' ? '.jpg' : extension;
   return normalizedExtension === detected;
+};
+
+export const materializeMarketingProductReference = async ({ campaign, marketingAssetsDir, projectDir } = {}) => {
+  const configuredPath = cleanText(campaign?.assetReferences?.productImagePath);
+  if (!configuredPath) return null;
+  const marketingRoot = path.resolve(cleanText(marketingAssetsDir));
+  const source = path.resolve(marketingRoot, configuredPath);
+  if (!source.startsWith(`${marketingRoot}${path.sep}`)) throw new Error('商品画像参照がMarketing素材フォルダー外です');
+  const extension = path.extname(source).toLowerCase();
+  if (!MARKETING_IMAGE_EXTENSIONS.has(extension)) throw new Error('商品画像参照の形式が不正です');
+  const info = await stat(source).catch(() => null);
+  if (!info?.isFile() || info.size <= 0) throw new Error('キャンペーンの商品画像が見つかりません');
+  const relative = `assets/character-references/product-reference${extension}`;
+  const destination = path.resolve(cleanText(projectDir), relative);
+  await mkdir(path.dirname(destination), { recursive: true });
+  await copyFile(source, destination);
+  return relative;
 };
 
 export const assertCharacterSheetPng = (buffer) => {

@@ -67,9 +67,8 @@ test('headless character and storyboard workers can launch the required Codex CL
   const workerArgs = server.slice(server.indexOf('const headlessClaudeArgs'), server.indexOf('const startHeadlessRun'));
   const spawnBlock = server.slice(server.indexOf('const startHeadlessRun'), server.indexOf("proc.on('close', async (code)"));
 
-  assert.match(workerArgs, /target === 'characters'[\s\S]*target === 'storyboard'/);
+  assert.match(workerArgs, /new Set\(\['characters', 'storyboard'\]\)/);
   assert.match(workerArgs, /--allowedTools[\s\S]*Bash\(codex \*\)/);
-  assert.match(workerArgs, /mcp__HiggsfieldBridge__\*/);
   assert.match(spawnBlock, /headlessClaudeArgs\(workflowPrompt\(slug, target, feedback, executionId\), target\)/);
 });
 
@@ -175,21 +174,6 @@ test('storyboard image mode automatically runs the Codex Image2 worker before re
   assert.match(style, /\.editor-flow-step-body \.storyboard-artifact\.mode-both\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
 });
 
-test('visual planning UI exposes Auto, Storyboard, and Higgsfield for Blender with an auditable approval preview', async () => {
-  const app = await readFile('ui/public/app.js', 'utf8');
-  const server = await readFile('ui/server.mjs', 'utf8');
-  const mcp = await readJson('.mcp.json');
-
-  assert.match(app, /name="visualPlanningMode" value="auto" checked/);
-  assert.match(app, /name="visualPlanningMode" value="storyboard"/);
-  assert.match(app, /name="visualPlanningMode" value="higgsfield-blender"/);
-  assert.match(app, /HIGGSFIELD FOR BLENDER[\s\S]*blender-preview-grid/);
-  assert.match(server, /api\/projects[\s\S]*visual-planning/);
-  assert.match(server, /visual-planning\.mode-changed/);
-  assert.match(server, /approval\.updated/);
-  assert.equal(mcp.mcpServers.HiggsfieldBridge.url, 'https://bridge.higgsfield.ai/mcp');
-});
-
 test('active workflow jobs override transient approval files and show visible progress', async () => {
   const server = await readFile('ui/server.mjs', 'utf8');
   const app = await readFile('ui/public/app.js', 'utf8');
@@ -204,6 +188,43 @@ test('active workflow jobs override transient approval files and show visible pr
   assert.ok(/\.workflow-live-pill/.test(style), 'running banner must have a visible live style');
   assert.ok(/\.workflow-running-meta/.test(style), 'running metadata must be styled');
   assert.ok(/\.top-status\.running/.test(style), 'the global running status must be visually distinct');
+});
+
+test('generation UI exposes only the reference preflight and execution activity borrowed from editor UX', async () => {
+  const app = await readFile('ui/public/app.js', 'utf8');
+  const server = await readFile('ui/server.mjs', 'utf8');
+  const style = await readFile('ui/public/style.css', 'utf8');
+
+  assert.match(server, /referenceInspection/);
+  assert.match(app, /const renderReferenceInspector/);
+  assert.match(app, /Higgsfieldへ渡す参照/);
+  assert.match(app, /start_image/);
+  assert.match(app, /image_references/);
+  assert.match(app, /referenceReady[\s\S]*必須参照素材を確認してください/);
+  assert.match(server, /referenceInspection\.summary\.ready[\s\S]*必須参照素材が不足/);
+  assert.match(app, /const renderExecutionActivity/);
+  assert.match(app, /実行アクティビティ/);
+  assert.match(style, /\.reference-inspector/);
+  assert.match(style, /\.execution-activity/);
+});
+
+test('new projects visibly wait for approval and unavailable workers fail before job creation', async () => {
+  const app = await readFile('ui/public/app.js', 'utf8');
+  const server = await readFile('ui/server.mjs', 'utf8');
+  const style = await readFile('ui/public/style.css', 'utf8');
+  const creation = app.slice(app.indexOf("const openNewProject"), app.indexOf('const schedulePoll'));
+  const polling = app.slice(app.indexOf('const schedulePoll'), app.indexOf('const loadProjects'));
+  const headless = server.slice(server.indexOf('const startHeadlessRun'), server.indexOf("const startHiggsfieldRun"));
+
+  assert.match(creation, /state\.rightTab = 'review'/);
+  assert.match(app, /!preserve[\s\S]*WORKFLOW_KEYS\.some[\s\S]*state\.rightTab = 'review'/);
+  assert.match(creation, /現在は企画の確認待ちです/);
+  assert.match(app, /tone: 'waiting', text: `\$\{WORKFLOW_LABELS\[currentKey\]\}の確認待ち`/);
+  assert.match(style, /\.top-status\.waiting/);
+  assert.match(style, /\.workflow-idle-pill/);
+  assert.match(polling, /catch \(error\)[\s\S]*自動で再試行します[\s\S]*schedulePoll\(\)/);
+  assert.match(server, /const claudeRuntimeStatus[\s\S]*claude auth login/);
+  assert.match(headless, /await assertClaudeRuntimeReady\(\)[\s\S]*createJob/);
 });
 
 test('editor crop controls update the preview and remain in the render contract', async () => {

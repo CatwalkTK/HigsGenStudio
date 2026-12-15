@@ -1,5 +1,2 @@
 [mcp_servers.Higgsfield]
 url = "https://mcp.higgsfield.ai/mcp"
-
-[mcp_servers.HiggsfieldBridge]
-url = "https://bridge.higgsfield.ai/mcp"

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   assertCharacterSheetPng,
@@ -7,9 +10,31 @@ import {
   characterSheetCodexInvocation,
   createCharacterSheetJob,
   detectMarketingImageType,
+  materializeMarketingProductReference,
   normalizeMarketingImageUpload,
   storyboardSheetCodexInvocation,
 } from '../platform/marketing-assets.mjs';
+
+test('キャンペーンの商品原画像を制作案件の独立参照として完全コピーする', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'higsgen-product-reference-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const marketingAssetsDir = path.join(root, 'marketing-assets');
+  const projectDir = path.join(root, 'projects', 'product-ad');
+  const source = path.join(marketingAssetsDir, 'product', 'bottle.png');
+  const bytes = Buffer.from('89504e470d0a1a0a0011223344556677', 'hex');
+  await mkdir(path.dirname(source), { recursive: true });
+  await mkdir(projectDir, { recursive: true });
+  await writeFile(source, bytes);
+
+  const relative = await materializeMarketingProductReference({
+    campaign: { assetReferences: { productImagePath: source } },
+    marketingAssetsDir,
+    projectDir,
+  });
+
+  assert.equal(relative, 'assets/character-references/product-reference.png');
+  assert.deepEqual(await readFile(path.join(projectDir, relative)), bytes);
+});
 
 test('Marketing画像アップロードを商品・アバターの安全な画像形式に限定する', () => {
   assert.deepEqual(normalizeMarketingImageUpload({

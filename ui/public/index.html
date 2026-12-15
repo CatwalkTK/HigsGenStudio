@@ -3,32 +3,61 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HIGSGEN Marketing Studio — Shorts Growth & Editor</title>
+  <title>HIGSGEN Studio</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22><rect width=%2264%22 height=%2264%22 rx=%2216%22 fill=%22%236f8cff%22/><text x=%2232%22 y=%2244%22 text-anchor=%22middle%22 font-size=%2236%22 fill=%22white%22>H</text></svg>">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/studio.css">
 </head>
-<body class="mode-marketing">
+<body class="mode-home">
   <header class="topbar">
-    <div class="brand"><span class="brand-mark">H</span><strong>HIGSGEN</strong><span>Marketing Studio</span></div>
-    <select id="project-select" class="project-select" title="プロジェクト切替"></select>
+    <a class="brand" href="#/" aria-label="HIGSGEN ホームへ"><span class="brand-mark">H</span><strong>HIGSGEN</strong><span>Studio</span></a>
     <div class="mode-switch" role="group" aria-label="ワークスペース">
-      <button class="mode-btn active" data-mode="marketing">Marketing</button>
-      <button class="mode-btn" data-mode="growth">Growth</button>
-      <button class="mode-btn" data-mode="editor">編集</button>
+      <button class="mode-btn" data-mode="home">ホーム</button>
+      <button class="mode-btn" data-mode="marketing">広告作成</button>
+      <button class="mode-btn" data-mode="editor" hidden>制作・編集</button>
+      <button class="mode-btn" data-mode="growth">投稿分析</button>
     </div>
+    <select id="project-select" class="project-select" aria-label="プロジェクト切替"></select>
     <div class="history-controls">
       <button id="btn-undo" class="icon-btn" title="元に戻す ⌘Z" disabled>↶</button>
       <button id="btn-redo" class="icon-btn" title="やり直す ⇧⌘Z" disabled>↷</button>
     </div>
-    <div id="top-status" class="top-status">準備完了</div>
+    <div id="top-status" class="top-status" role="status">準備完了</div>
     <div class="topbar-right">
-      <div id="balance" class="balance">残高 —</div>
-      <button id="btn-new" class="btn">＋ 新規</button>
+      <button type="button" id="balance" class="balance" aria-label="Higgsfieldの残高を再確認">残高を確認</button>
+
+      <button id="btn-resolve" class="btn" title="編集内容を確認し、DaVinci Resolveへ引き継ぐ">Resolveへ</button>
+      <a id="render-download" class="btn" hidden>MP4を保存</a>
       <button id="btn-export" class="btn primary">書き出す</button>
     </div>
   </header>
 
   <main id="studio" class="studio">
+    <section id="home-stage" aria-labelledby="home-title">
+      <div class="home-shell">
+        <h1 id="home-title">何から始めますか？</h1>
+        <div class="start-options">
+          <button id="btn-new" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="13" rx="2"/><path d="M3 8 2 5l18-3 1 4M7 4l3 3m3-4 3 3M10 12l5 2.5-5 2.5z"/></svg>
+            <strong>新しい動画を作る</strong><span>アイデアからストーリー動画や歌唱MVを制作</span>
+          </button>
+          <button id="start-marketing" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l1 13H3L4 8Zm4 2V6a4 4 0 1 1 8 0v4M9 14h6"/></svg>
+            <strong>広告を作る</strong><span>商品名と魅力からショート広告を企画</span>
+          </button>
+          <button id="btn-import" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20M7 4v5m5-5v5m5-5v5m-7 3 5 2.5-5 2.5z"/></svg>
+            <strong>手持ちの動画を編集</strong><span>動画を読み込んでカット・結合・MP4保存</span>
+          </button>
+        </div>
+        <div class="home-projects-head">
+          <h2>続きから開く</h2>
+          <input id="project-search" type="search" aria-label="プロジェクト名で検索" placeholder="名前で検索" hidden>
+        </div>
+        <div id="home-projects" aria-live="polite">プロジェクトを読み込んでいます…</div>
+      </div>
+    </section>
+
     <aside id="browser" class="browser panel">
       <div class="panel-tabs" id="browser-tabs">
         <button class="panel-tab active" data-tab="media">メディア</button>
@@ -63,11 +92,12 @@
 
     <aside id="right-dock" class="right-dock panel">
       <div class="panel-tabs" id="right-tabs">
-        <button class="panel-tab active" data-tab="inspector">Inspector</button>
+        <button class="panel-tab" data-tab="review">制作フロー</button>
+        <button class="panel-tab active" data-tab="inspector">カット編集</button>
+        <button class="panel-tab" data-tab="analysis">素材解析</button>
         <button class="panel-tab" data-tab="cinema">Cinema</button>
         <button class="panel-tab" data-tab="ai">AI編集</button>
-        <button class="panel-tab" data-tab="voice">Voice</button>
-        <button class="panel-tab" data-tab="review">制作フロー</button>
+        <button class="panel-tab" data-tab="voice">音声</button>
       </div>
       <div id="right-body" class="panel-body"></div>
     </aside>
@@ -89,7 +119,8 @@
           <button id="btn-detach" class="btn sm">音声をデタッチ</button>
           <label class="toggle"><input id="toggle-snap" type="checkbox" checked> スナップ</label>
           <label class="toggle"><input id="toggle-total" type="checkbox"> 全体尺固定</label>
-          <label class="zoom">− <input id="timeline-zoom" type="range" min="24" max="160" value="48"> ＋</label>
+          <button id="timeline-fit" class="btn sm">全体表示</button>
+          <label class="zoom">− <input id="timeline-zoom" type="range" min="1" max="160" value="48"> ＋</label>
           <span id="timeline-duration" class="duration-chip">—</span>
         </div>
       </div>
@@ -104,12 +135,15 @@
   </main>
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
-  <div id="modal" class="modal" hidden>
+  <div id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" hidden>
     <div class="modal-card">
-      <div class="modal-head"><h2 id="modal-title">新規プロジェクト</h2><button id="modal-close" class="icon-btn">✕</button></div>
+      <div class="modal-head"><h2 id="modal-title">新規プロジェクト</h2><button id="modal-close" class="icon-btn" aria-label="閉じる">✕</button></div>
       <div id="modal-body"></div>
     </div>
   </div>
+
+  <dialog id="studio-dialog" aria-labelledby="studio-heading"></dialog>
+  <script src="/local-edit.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

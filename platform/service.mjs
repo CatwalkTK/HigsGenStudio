@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { analyticsSummary } from './analytics.mjs';
+import { creditAmount } from './credits.mjs';
 import { assertPermission, assertRole } from './rbac.mjs';
 import { createCinemaPlan, normalizeCinemaConfig } from './cinema.mjs';
 import { approvalGate, buildGenerationTasks, EXECUTION_ACTIVE_STATUSES, summarizeExecution } from './execution.mjs';
@@ -440,6 +441,7 @@ export class PlatformService {
         overageApprovedBy: null,
         overageApprovedAt: null,
         planSnapshot: plan,
+        expectedReuseCount: Number.isSafeInteger(input.expectedReuseCount) && input.expectedReuseCount > 0 ? input.expectedReuseCount : 0,
         createdBy: userId,
         events: [{ status: 'quoting', at: timestamp, message: 'Live quotes are required before generation' }],
       });
@@ -509,9 +511,9 @@ export class PlatformService {
       const timestamp = now();
       for (const quote of quotes) {
         const task = state.executionTasks.find((item) => item.id === quote.taskId && item.executionId === executionId && item.type.startsWith('generate-'));
-        if (!task) throw notFound('Execution task');
-        const credits = Number(quote.credits);
-        if (quote.live !== true || !Number.isFinite(credits) || credits < 0) {
+        if (!task || !['awaiting-quote', 'quoted'].includes(task.status)) throw notFound('Execution task');
+        const credits = creditAmount(quote.credits);
+        if (quote.live !== true || credits == null) {
           const error = new Error('Each quote must be a non-negative live estimate_video_cost result');
           error.statusCode = 422;
           throw error;
@@ -531,10 +533,13 @@ export class PlatformService {
       execution.quotedCredits = view.quotedCredits;
       if (view.quoteProgress.completed === view.quoteProgress.total) {
         const overLimit = view.quotedCredits > execution.creditLimit;
-        execution.status = overLimit ? 'needs-approval' : 'queued';
-        execution.events.push({ status: execution.status, at: timestamp, message: overLimit ? 'Credit limit exceeded; explicit approval required' : 'All live quotes accepted' });
-        if (!overLimit) {
-          for (const task of state.executionTasks.filter((item) => item.executionId === executionId && item.type.startsWith('generate-'))) task.status = 'queued';
+        execution.reuseChanged = view.reusedCount < (execution.expectedReuseCount ?? 0);
+        execution.status = overLimit || execution.reuseChanged ? 'needs-approval' : 'queued';
+        const message = execution.reuseChanged ? '再利用できるカットが減ったため、再生成の確認が必要です'
+          : overLimit ? 'Credit limit exceeded; explicit approval required' : 'All live quotes accepted';
+        execution.events.push({ status: execution.status, at: timestamp, message });
+        if (execution.status === 'queued') {
+          for (const task of state.executionTasks.filter((item) => item.executionId === executionId && item.type.startsWith('generate-') && item.status === 'quoted')) task.status = 'queued';
         }
       }
       execution.updatedAt = timestamp;
@@ -574,6 +579,7 @@ export class PlatformService {
       const allowedTypes = input.type ? new Set([String(input.type)]) : null;
       const task = state.executionTasks
         .filter((item) => (!productionId || item.productionId === productionId) && item.status === 'queued' && (!allowedTypes || allowedTypes.has(item.type)))
+        .filter((item) => !input.executionId || item.executionId === input.executionId)
         .filter((item) => {
           try {
             const organizationId = this.organizationForProduction(state, item.productionId);
@@ -659,6 +665,64 @@ export class PlatformService {
     });
   }
 
+  queueFinalRenderIfReady(state, execution, timestamp) {
+    const generationTasks = state.executionTasks.filter((item) => item.executionId === execution.id && item.type.startsWith('generate-'));
+    if (generationTasks.every((item) => item.status === 'succeeded')) {
+      const production = state.productions.find((item) => item.id === execution.productionId);
+      const renderTask = entity(makeId('execution_task'), {
+        executionId: execution.id,
+        productionId: execution.productionId,
+        type: 'render-final',
+        order: generationTasks.length,
+        status: 'queued',
+        estimatedCredits: 0,
+        quote: { live: true, credits: 0, provider: 'local-ffmpeg', quotedAt: timestamp },
+        payload: {
+          projectSlug: production.legacyProjectSlug,
+          resolution: execution.planSnapshot.resolutionId ?? execution.planSnapshot.resolution,
+          targetDuration: execution.planSnapshot.targetDuration,
+          masterAudioPath: execution.planSnapshot.musicVideo ? execution.planSnapshot.masterAudioPath : null,
+          sources: generationTasks.sort(byOrder).map((item) => ({ taskId: item.id, duration: item.payload.duration, ...item.result })),
+          outputPath: production.legacyProjectSlug ? `projects/${production.legacyProjectSlug}/out/${production.legacyProjectSlug}_cinema.mp4` : null,
+        },
+        result: null,
+        error: null,
+        attempts: 0,
+      });
+      state.executionTasks.push(renderTask);
+      execution.status = 'rendering';
+      execution.events.push({ status: 'rendering', at: timestamp, message: 'All generation tasks completed; render queued' });
+    }
+    return generationTasks;
+  }
+
+  // Worker-only transition: retain the original job evidence without billing it again.
+  async reuseExecutionTasks(executionId, matches, userId) {
+    return this.store.transaction((state) => {
+      const execution = state.cinemaExecutions.find((item) => item.id === executionId);
+      if (!execution) throw notFound('Cinema execution');
+      this.authorize(state, userId, this.organizationForProduction(state, execution.productionId), 'job.manage');
+      if (execution.status !== 'quoting') throw new Error('Only a quoting execution can inherit shots');
+      const timestamp = now();
+      for (const { taskId, sourceId, requestHash } of matches) {
+        const task = state.executionTasks.find((item) => item.id === taskId && item.executionId === executionId);
+        const source = state.executionTasks.find((item) => item.id === sourceId && item.productionId === execution.productionId);
+        if (task?.status !== 'awaiting-quote' || source?.status !== 'succeeded' || source.order !== task.order ||
+            source.executionId === executionId || !source.quote?.live || source.checkpoint?.requestHash !== requestHash ||
+            source.type !== task.type || !requestHash || source.quote?.requestHash !== requestHash || !source.result?.ledgerRecorded) {
+          throw new Error('完成済みカットと今回の生成条件が一致しません');
+        }
+        task.status = 'succeeded';
+        task.result = { ...source.result, credits: 0, reusedFromTaskId: source.id };
+        task.finishedAt = task.updatedAt = timestamp;
+      }
+      execution.events.push({ status: 'quoting', at: timestamp, message: `完成済みの${matches.length}カットを再利用` });
+      execution.updatedAt = timestamp;
+      this.queueFinalRenderIfReady(state, execution, timestamp);
+      return this.executionViewFromState(state, executionId);
+    });
+  }
+
   async completeExecutionTask(taskId, input, userId) {
     return this.store.transaction(async (state) => {
       const task = state.executionTasks.find((item) => item.id === taskId);
@@ -705,35 +769,7 @@ export class PlatformService {
         execution.events.push({ status: 'succeeded', at: timestamp, message: 'Final render completed' });
         return this.executionViewFromState(state, execution.id);
       }
-      const generationTasks = state.executionTasks.filter((item) => item.executionId === execution.id && item.type.startsWith('generate-'));
-      if (generationTasks.every((item) => item.status === 'succeeded')) {
-        const production = state.productions.find((item) => item.id === execution.productionId);
-        const renderTask = entity(makeId('execution_task'), {
-          executionId: execution.id,
-          productionId: execution.productionId,
-          type: 'render-final',
-          order: generationTasks.length,
-          status: 'queued',
-          estimatedCredits: 0,
-          quote: { live: true, credits: 0, provider: 'local-ffmpeg', quotedAt: timestamp },
-          payload: {
-            projectSlug: production.legacyProjectSlug,
-            resolution: execution.planSnapshot.resolutionId ?? execution.planSnapshot.resolution,
-            targetDuration: execution.planSnapshot.targetDuration,
-            masterAudioPath: execution.planSnapshot.musicVideo ? execution.planSnapshot.masterAudioPath : null,
-            sources: generationTasks.sort(byOrder).map((item) => ({ taskId: item.id, duration: item.payload.duration, ...item.result })),
-            outputPath: production.legacyProjectSlug ? `projects/${production.legacyProjectSlug}/out/${production.legacyProjectSlug}_cinema.mp4` : null,
-          },
-          result: null,
-          error: null,
-          attempts: 0,
-        });
-        state.executionTasks.push(renderTask);
-        execution.status = 'rendering';
-        execution.events.push({ status: 'rendering', at: timestamp, message: 'All generation tasks completed; render queued' });
-      } else {
-        execution.status = 'generating';
-      }
+      const generationTasks = this.queueFinalRenderIfReady(state, execution, timestamp);
       execution.actualCredits = summarizeExecution(execution, generationTasks).actualCredits;
       execution.updatedAt = timestamp;
       return this.executionViewFromState(state, execution.id);
@@ -757,7 +793,7 @@ export class PlatformService {
     });
   }
 
-  async failCinemaExecution(executionId, message, userId) {
+  async failCinemaExecution(executionId, message, userId, creditCheck = null) {
     return this.store.transaction((state) => {
       const execution = state.cinemaExecutions.find((item) => item.id === executionId);
       if (!execution) throw notFound('Cinema execution');
@@ -766,13 +802,14 @@ export class PlatformService {
       if (!EXECUTION_ACTIVE_STATUSES.includes(execution.status)) return this.executionViewFromState(state, executionId);
       const timestamp = now();
       const errorMessage = String(message || 'Generation worker stopped before completing the execution');
-      execution.status = 'failed';
+      execution.status = creditCheck ? 'needs-credits' : 'failed';
+      if (creditCheck) execution.creditCheck = { ...creditCheck, checkedAt: timestamp };
       execution.updatedAt = timestamp;
       execution.finishedAt = timestamp;
-      execution.events.push({ status: 'failed', at: timestamp, message: errorMessage });
+      execution.events.push({ status: execution.status, at: timestamp, message: errorMessage });
       for (const task of state.executionTasks.filter((item) => item.executionId === executionId && item.status !== 'succeeded')) {
         task.status = task.status === 'running' ? 'failed' : 'cancelled';
-        task.error = errorMessage;
+        if (!creditCheck) task.error = errorMessage;
         task.updatedAt = timestamp;
       }
       return this.executionViewFromState(state, executionId);

@@ -46,13 +46,3 @@ export { PlatformService } from './service.mjs';
 export { JsonPlatformStore, PostgresPlatformStore } from './store.mjs';
 export { createAuthenticatorFromEnv, createRequestAuthenticator } from './auth.mjs';
 export { DisabledObjectStorage, S3CompatibleObjectStorage, createObjectStorage } from './object-storage.mjs';
-export {
-  HIGGSFIELD_BLENDER_FEATURE,
-  VISUAL_PLANNING_MODES,
-  blenderCameraDirective,
-  blenderPlanToStoryboardMarkdown,
-  blenderPlanToTimeline,
-  normalizeBlenderPlan,
-  resolveVisualPlanning,
-  validateBlenderPlan,
-} from './visual-planning.mjs';

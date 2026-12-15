@@ -2,11 +2,6 @@
 
 Higgsfieldでは静止画を生成しない。`generate_image` は禁止し、課金生成は `generate_video` のみとする。
 
-> **Higgsfield for Blenderは別接続**: Phase 3の3Dプレビズは通常MCPではなく
-> Higgsfield Bridge (`https://bridge.higgsfield.ai/mcp`) を使う。そこで作った
-> `blender-plan.json` のscene scale、blocking、camera transform/keyframesはPhase 4で
-> `cameraDirective`へ変換し、下記の通常MCPによる動画生成へ渡す。
-
 Higgsfield MCP ツールは遅延ロードされている。**フェーズ開始時に ToolSearch で一括ロード**する:
 
 ```

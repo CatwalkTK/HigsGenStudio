@@ -229,6 +229,7 @@ export const buildMarketingWorkflow = ({ marketing = {}, project = null } = {}) 
   const videoDetail = generated ? '動画生成は完了済みです'
     : activeExecution ? `動画を処理中です（${execution.status}）`
       : execution?.status === 'needs-approval' ? '実測見積りの超過承認待ちです'
+        : execution?.status === 'needs-credits' ? 'Higgsfieldの残高を確認してから未生成分を再開してください'
         : execution?.status === 'failed' ? '動画生成が失敗しています。ログを確認して再開してください'
           : videoStatus === 'current' ? '実測見積りを確認して動画生成を開始できます' : '4段階の制作確認後に開始できます';
   steps.push({

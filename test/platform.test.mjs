@@ -8,7 +8,6 @@ import { ModelAdapterRegistry } from '../platform/model-adapters.mjs';
 import { PlatformService } from '../platform/service.mjs';
 import { entity, makeId } from '../platform/state.mjs';
 import { JsonPlatformStore } from '../platform/store.mjs';
-import { blenderPlanToTimeline } from '../platform/visual-planning.mjs';
 
 const engines = {
   'seedance-2': { model: 'seedance_2_0', duration: 15, estCost: 67.5, nativeAudio: true, label: 'Seedance 2' },
@@ -125,51 +124,6 @@ test('legacy project import is idempotent and creates graph assets and approvals
   const importedState = JSON.parse(stateText);
   assert.equal(importedState.productions.length, 1);
   assert.equal(importedState.productions[0].metadata.cinema.mode, 'single-generation');
-  assert.equal(importedState.productions[0].metadata.visualPlanning.resolvedMode, 'storyboard');
-  assert.equal(importedState.productions[0].metadata.visualPlanning.legacyCompatible, true);
-});
-
-test('Blender visual planning imports editable assets and preserves camera metadata through Cinema', async () => {
-  const { projectsDir, service } = await fixture();
-  const projectDir = path.join(projectsDir, 'blender-film');
-  await mkdir(path.join(projectDir, 'assets', 'blender-previs'), { recursive: true });
-  await mkdir(path.join(projectDir, '_ui'), { recursive: true });
-  const blenderPlan = {
-    title: 'Blender film', targetDuration: 15, aspectRatio: '16:9', fps: 24,
-    blendFile: 'assets/blender-previs/blender-film.blend',
-    scenes: [{
-      id: 'scene-01', name: 'Warehouse', duration: 15,
-      setPrompt: 'A twelve meter warehouse aisle',
-      blockingPrompt: 'Mika crosses left to right',
-      lighting: 'cool overhead practicals', sceneScaleMeters: 12,
-      camera: { focalLength: 35, position: [0, -8, 2], rotation: [78, 0, 0], target: [0, 0, 1.5] },
-      preview: { image: 'assets/blender-previs/scene-01.png' },
-    }],
-  };
-  await writeFile(path.join(projectDir, 'meta.json'), JSON.stringify({
-    title: 'Blender film', style: '3d', targetDuration: 15, duration: 15,
-    visualPlanningMode: 'higgsfield-blender', productionMode: 'cinema-production',
-  }));
-  await writeFile(path.join(projectDir, 'blender-plan.json'), JSON.stringify(blenderPlan));
-  await writeFile(path.join(projectDir, 'timeline.json'), JSON.stringify(blenderPlanToTimeline(blenderPlan, { slug: 'blender-film' })));
-  await writeFile(path.join(projectDir, '_ui', 'visual-planning.json'), JSON.stringify({
-    version: 1, requestedMode: 'higgsfield-blender', resolvedMode: 'higgsfield-blender', reason: 'manual',
-  }));
-  await writeFile(path.join(projectDir, 'approvals.json'), JSON.stringify({ stages: { storyboard: { status: 'approved' } } }));
-  await writeFile(path.join(projectDir, 'assets', 'blender-previs', 'blender-film.blend'), Buffer.from('blend'));
-  await writeFile(path.join(projectDir, 'assets', 'blender-previs', 'scene-01.png'), Buffer.from('png'));
-
-  const importer = new LegacyProjectImporter({ projectsDir, service });
-  await importer.importOne('blender-film');
-  const production = await service.findProductionByLegacySlug('blender-film');
-  const graph = await service.productionGraph(production.id, 'owner-user');
-  assert.equal(production.metadata.visualPlanning.resolvedMode, 'higgsfield-blender');
-  assert.equal(production.metadata.blenderPlan.blendFile, 'assets/blender-previs/blender-film.blend');
-  assert.deepEqual(graph.assets.map((asset) => asset.kind).sort(), ['blender-preview', 'blender-scene']);
-  assert.equal(graph.sequences[0].scenes[0].shots[0].metadata.blender.camera.position[1], -8);
-  const cinema = await service.cinemaPlan(production.id, 'owner-user');
-  assert.match(cinema.shots[0].cameraDirective, /Higgsfield for Blender previs lock/);
-  assert.equal(cinema.shots[0].blenderPrevis.sceneScaleMeters, 12);
 });
 
 test('Marketing import records the exact product and first storyboard frame as generation references', async () => {

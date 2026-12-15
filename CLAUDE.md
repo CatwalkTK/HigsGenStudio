@@ -6,7 +6,7 @@
 
 ## 鉄則
 
-1. **フェーズ順守**: brief → story → characters → visual planning（storyboard / Higgsfield for Blender）→ shotlist → 生成 → 編集。
+1. **フェーズ順守**: brief → story → characters → storyboard → shotlist → 生成 → 編集。
    成果物ファイルを書いてから次のフェーズへ進む。途中再開は既存ファイルを読んで続きから。
 2. **クレジットガード**: 生成前に `get_cost: true` で見積り、合計が brief.md の上限
    （既定 100 クレジット）を超える場合は必ずユーザーに確認してから実行する。
@@ -17,7 +17,4 @@
    全プロンプトで一字一句そのまま再利用し、キャラシート画像を medias 参照で渡す。
 5. **Codex 委譲**: キャラ設計・絵コンテは Codex に委譲（references/codex-delegation.md）。
    Codex が使えない・失敗した場合は Claude が直接作成し、その旨を報告する。
-6. **Blenderプレビズ**: `meta.json.visualPlanningMode` と `_ui/visual-planning.json` を正とする。
-   `higgsfield-blender` は通常MCPではなくHiggsfield BridgeでBlenderを操作し、`.blend`、viewport/playblast、
-   `blender-plan.json`を承認対象にする。Autoで接続不能な場合だけ絵コンテへフォールバックする。
-7. **検証なくして完了なし**: 生成物は URL/ファイルを実際に確認してから完了報告する。
+6. **検証なくして完了なし**: 生成物は URL/ファイルを実際に確認してから完了報告する。

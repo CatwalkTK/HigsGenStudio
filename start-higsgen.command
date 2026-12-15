@@ -1,77 +1,51 @@
 #!/bin/bash
-
-set -u
-
-ROOT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-PID_FILE="$ROOT_DIR/.higsgen.pid"
-LOG_FILE="$ROOT_DIR/.higsgen.log"
-URL="http://localhost:4649"
-
-if [[ ! -f "$ROOT_DIR/ui/server.mjs" ]]; then
-  echo "エラー: HIGSGEN Studioが見つかりません: $ROOT_DIR"
-  echo "リポジトリ内で起動コマンドを実行してください。"
-  exit 1
-fi
-
-cd "$ROOT_DIR" || exit 1
-
-if [[ -f "$PID_FILE" ]]; then
-  PID="$(tr -d '[:space:]' < "$PID_FILE")"
-  if [[ "$PID" =~ ^[0-9]+$ ]] && kill -0 "$PID" 2>/dev/null; then
-    COMMAND="$(ps -p "$PID" -o command= 2>/dev/null || true)"
-    if [[ "$COMMAND" == *"node ui/server.mjs"* ]]; then
-      echo "HIGSGEN Studio はすでに起動しています: $URL"
-      command -v open >/dev/null 2>&1 && open "$URL"
-      exit 0
-    fi
+set -euo pipefail
+PROJECT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+cd "$PROJECT_DIR"
+export PATH="/opt/homebrew/bin:$PATH"
+command -v node >/dev/null || { echo 'Node.js 22以降をインストールしてください。'; exit 1; }
+node -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)' || { echo 'Node.js 22以降が必要です。'; exit 1; }
+PORT_VALUE=$(node --env-file-if-exists=.env -e 'const p=Number(process.env.PORT||4650);if(!Number.isInteger(p)||p<1||p>65535)process.exit(1);process.stdout.write(String(p))')
+URL="http://localhost:$PORT_VALUE"
+PID_FILE="$PROJECT_DIR/.higsgen.pid"
+if [ -f "$PID_FILE" ]; then
+  PID=$(cat "$PID_FILE")
+  if [[ "$PID" =~ ^[0-9]+$ ]] && kill -0 "$PID" 2>/dev/null && [[ "$(ps -p "$PID" -o command=)" == *"$PROJECT_DIR/ui/server.mjs"* ]]; then
+    echo "HIGSGEN main は起動済みです: $URL"
+    open "$URL"
+    exit 0
   fi
   rm -f "$PID_FILE"
 fi
-
-if curl -fsS --max-time 2 "$URL/api/platform/status" >/dev/null 2>&1; then
-  echo "ポート4649では、すでに別のHIGSGEN Studioが起動しています。"
-  echo "この起動コマンドの管理対象ではないため、停止コマンドからは停止できません。"
-  command -v open >/dev/null 2>&1 && open "$URL"
-  exit 0
-fi
-
-if ! command -v node >/dev/null 2>&1; then
-  echo "エラー: Node.js が見つかりません。Node.js 18以上をインストールしてください。"
+if lsof -nP -iTCP:"$PORT_VALUE" -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "ポート $PORT_VALUE は使用中です。main の .env の PORT を確認してください。"
   exit 1
 fi
-
-NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)"
-if [[ ! "$NODE_MAJOR" =~ ^[0-9]+$ ]] || (( NODE_MAJOR < 18 )); then
-  echo "エラー: Node.js 18以上が必要です（現在: $(node --version 2>/dev/null || echo unknown)）。"
-  exit 1
+if [ ! -x node_modules/.bin/higgsfield ] || [ ! -d node_modules/@modelcontextprotocol/sdk ]; then
+  npm ci --no-audit --no-fund
 fi
-
-if [[ ! -x "$ROOT_DIR/node_modules/.bin/higgsfield" ]] || [[ ! -d "$ROOT_DIR/node_modules/@modelcontextprotocol/sdk" ]]; then
-  echo "エラー: Higgsfield MCPの依存パッケージがありません。"
-  echo "ターミナルで次を1回実行してください: cd \"$ROOT_DIR\" && npm install"
-  exit 1
-fi
-
-if ! "$ROOT_DIR/node_modules/.bin/higgsfield" auth token --json >/dev/null 2>&1; then
-  echo "注意: Higgsfieldは未認証です。起動後、生成実行コンソールの「Higgsfieldにログイン」を押してください。"
-fi
-
-echo "HIGSGEN Studio を起動しています..."
-PORT=4649 nohup node ui/server.mjs >>"$LOG_FILE" 2>&1 </dev/null &
-PID=$!
-echo "$PID" > "$PID_FILE"
-
-for _ in {1..30}; do
-  if curl -fsS --max-time 1 "$URL/api/platform/status" >/dev/null 2>&1; then
-    echo "起動しました: $URL"
-    echo "ログ: $LOG_FILE"
-    command -v open >/dev/null 2>&1 && open "$URL"
+PID=$(node --env-file-if-exists=.env --input-type=module - "$PROJECT_DIR" <<'JS'
+import { spawn } from 'node:child_process';
+import { openSync } from 'node:fs';
+import path from 'node:path';
+const root = process.argv[2];
+const log = openSync(path.join(root, '.higsgen.log'), 'w');
+const child = spawn(process.execPath, ['--env-file-if-exists=.env', path.join(root, 'ui/server.mjs')], {
+  cwd: root, detached: true, stdio: ['ignore', log, log],
+});
+child.unref();
+console.log(child.pid);
+JS
+)
+printf '%s\n' "$PID" > "$PID_FILE"
+for attempt in {1..60}; do
+  if curl --silent --fail --max-time 3 "$URL/api/health" >/dev/null; then
+    echo "HIGSGEN main を起動しました: $URL"
+    open "$URL"
     exit 0
   fi
-  sleep 0.2
+  if ! kill -0 "$PID" 2>/dev/null; then break; fi
+  sleep 0.5
 done
-
-echo "起動を確認できませんでした。ログを確認してください: $LOG_FILE"
-kill "$PID" 2>/dev/null || true
-rm -f "$PID_FILE"
+echo "起動を確認できません。$PROJECT_DIR/.higsgen.log を確認してください。"
 exit 1

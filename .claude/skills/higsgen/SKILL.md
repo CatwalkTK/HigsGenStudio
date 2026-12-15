@@ -1,6 +1,6 @@
 ---
 name: higsgen
-description: キャラクターを使ったストーリー動画（アニメ・実写・3Dスタイライズド）をゼロから制作するパイプライン。「動画を作って」「アニメを作って」「ショートフィルム」「キャラクター動画」「ストーリー動画」「PV/MV風」などの制作依頼、および projects/ 配下の既存プロジェクトの続行・再生成・修正の依頼で必ず使用する。Claude=監督/脚本/プロンプト、Codex CLI + gpt-image-2=キャラ静止画/絵コンテ、Higgsfield Bridge + Blender=3Dプレビズ、Higgsfield MCP=動画生成。
+description: キャラクターを使ったストーリー動画（アニメ・実写・3Dスタイライズド）をゼロから制作するパイプライン。「動画を作って」「アニメを作って」「ショートフィルム」「キャラクター動画」「ストーリー動画」「PV/MV風」などの制作依頼、および projects/ 配下の既存プロジェクトの続行・再生成・修正の依頼で必ず使用する。Claude=監督/脚本/プロンプト、Codex CLI + gpt-image-2=キャラ静止画/絵コンテ、Higgsfield MCP=動画生成。
 ---
 
 # HIGSGEN パイプライン
@@ -16,18 +16,6 @@ description: キャラクターを使ったストーリー動画（アニメ・�
   Model Adapter / Camera Grammar / Cast / Locationを指定して生成し、Phase 6で統合する。
 
 カットごとの尺配分は AI（Codex/Claude）に一任するが、制作モードの目標尺とMontage Pacingを守る。
-
-**ビジュアル設計方式は3種類**。`meta.json.visualPlanningMode` と
-`_ui/visual-planning.json` の解決結果を正とする。
-
-- `auto`: 3D空間、実寸セット、人物ブロッキング、カメラ軌道が重要なら
-  **Higgsfield for Blender**、それ以外は従来のStoryboardを選ぶ。
-- `storyboard`: `storyboard.md` と、指定時はCodex Image2の絵コンテ画像を使う。
-- `higgsfield-blender`: 別系統の **Higgsfield Bridge** (`https://bridge.higgsfield.ai/mcp`) で
-  Blenderを操作し、`.blend`、viewport/playblast、`blender-plan.json`を承認対象にする。
-
-歌唱MV、Marketingの開始フレーム、2D作画・文字中心など画面そのものの承認が必要な案件は
-AutoでStoryboardへフォールバックする。既存案件にモードがない場合も互換性のためStoryboardを維持する。
 
 | エンジン | model | 尺（固定） | 音声 |
 |---------|-------|-----------|------|
@@ -73,7 +61,7 @@ Phase 2はこの画像をCodex Image2の最優先edit参照として標準3パ�
 1. `projects/` を確認。依頼が既存プロジェクトの続き・修正なら、そのフォルダの
    成果物（brief〜ledger）を読み、**完了している最後のフェーズの次から再開**する。
    **UI（ui/server.mjs）で作られた新規プロジェクトは監督モードで Phase 0 の企画確認から開始。**
-   各フェーズはユーザー承認後に次の1フェーズだけを自動実行し、ビジュアル設計承認後まで動画生成しない。
+   各フェーズはユーザー承認後に次の1フェーズだけを自動実行し、絵コンテ承認後まで動画生成しない。
 2. 新規なら `scripts/new-project.sh <slug>` で雛形を作る（slug は英小文字ケバブケース）。
 3. 必要な Higgsfield MCP ツールのスキーマを ToolSearch で**一括ロード**する
    （references/higgsfield-handoff.md の冒頭にロードリストあり）。
@@ -92,10 +80,10 @@ Phase 2はこの画像をCodex Image2の最優先edit参照として標準3パ�
 | 0 企画 | Claude | `brief.md` | 設定が確定し、UI新規制作ではユーザー承認済み |
 | 1 ストーリー | Claude | `story.md` | ユーザー確認（対話中の場合）または自己レビュー |
 | 2 キャラクター | Codex CLI + gpt-image-2 | `characters.md` + `assets/characters/` + `approvals.json` | **全キャラのシートがユーザー承認済み**（rejected はフィードバック反映でローカル再生成） |
-| 3 ビジュアル設計 | Codex / Higgsfield Bridge + Blender | Storyboard、または `.blend` + `blender-plan.json` + viewport/playblast。互換用`storyboard.md`も保持 | 選択経路の成果物が揃い、カット合計＝制作目標尺 + **ユーザー承認済み** |
+| 3 絵コンテ | Codex | 全形式で `storyboard.md`、画像形式では `assets/frames/storyboard-sheet.*` + `approvals.json` | 選択形式の成果物が揃い、カット合計＝制作目標尺 + **ユーザー承認済み** |
 | 4 ショットプロンプト | Claude | `shotlist.md` + 制作モードでは `cinema-plan.json` | 全ショットのプロンプト・参照・生成モデル・Camera Directive が揃う |
 | 5 動画生成 | Claude → Higgsfield | `assets/clips/main.mp4` または `assets/clips/shots/` + `ledger.md` | **`scripts/gate-phase5.sh` が OK**（未承認はフックが generate_video をブロック）+ 全テイクが QC 通過 |
-| 6 編集 | Claude + ffmpeg | `out/<slug>_final.mp4` | 尺・ショット進行・音声が承認済みビジュアル設計と一致 |
+| 6 編集 | Claude + ffmpeg | `out/<slug>_final.mp4` | 尺・ショット進行・音声が絵コンテと一致 |
 
 各フェーズの詳細手順: **references/phases.md**（フェーズ開始時に該当セクションを読む）
 Codex への委譲方法: **references/codex-delegation.md**（Phase 2, 3 で読む）
@@ -106,11 +94,10 @@ Higgsfield MCP の呼び方: **references/higgsfield-handoff.md**（ローカル
 - **クレジットガード**: 生成前に本番と同じparamsを `estimate_video_cost` で見積る。プロジェクト累計が
   brief.md のクレジット上限（既定 100）を超える見込みなら、必ずユーザーに金額を提示して
   承認を得る。`use_unlim` は自分の判断で付けない。
-- **Higgsfield は動画生成のみ（課金生成）**: キャラシート、絵コンテ、開始フレーム等の静止画は
+- **Higgsfield は動画生成のみ**: キャラシート、絵コンテ、開始フレーム等の静止画は
   Codex CLI の `gpt-image-2` でプロジェクト内へ生成する。Higgsfield の `generate_image` は
   見積りを含めて呼ばない。ローカル画像は `media_upload` で登録し、返った `media_id` を
-  `image_references` / `start_image` として動画生成へ渡す。Higgsfield Bridgeで行うBlenderの
-  ローカルブロックアウトは課金生成ではないが、3D/Image/Video生成ツールはPhase 3では呼ばない。
+  `image_references` / `start_image` として動画生成へ渡す。
 - **台帳**: すべての生成（失敗含む）を `ledger.md` と `ledger.json`（UI の生成履歴用・
   プロンプト全文入り）に追記する。job_id が後続フェーズの medias 参照になるため、
   記録漏れ＝再生成コストになる。Codex への設計委譲も `kind: "design"` で記録する。

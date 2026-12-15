@@ -3,10 +3,6 @@
     "Higgsfield": {
       "type": "http",
       "url": "https://mcp.higgsfield.ai/mcp"
-    },
-    "HiggsfieldBridge": {
-      "type": "http",
-      "url": "https://bridge.higgsfield.ai/mcp"
     }
   }
 }

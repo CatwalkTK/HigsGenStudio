@@ -1,5 +1,11 @@
 .git
-.env
+.env*
+!.env.example
+.claude/.credentials.json
+.claude/settings.local.json
+.codex/auth.json
+.codex/config.toml
+.higgsfield*
 projects/*
 !projects/.gitkeep
 state/
@@ -7,3 +13,9 @@ node_modules/
 npm-debug.log*
 .DS_Store
 ._*
+.playwright-cli/
+output/playwright/
+
+.venv/
+output/
+.higsgen*

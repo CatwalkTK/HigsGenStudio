@@ -2,6 +2,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { readBilling } from './credits.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
@@ -365,15 +366,13 @@ export class HiggsfieldMcpRuntime {
       const session = await this.session();
       try {
         const tools = [...session.tools];
-        const [workspaces, account] = await Promise.all([session.listWorkspaces(), session.balance()]);
+        const billing = await readBilling(session);
         return {
           configured: true,
           authenticated: true,
           connected: true,
-          account,
           tools,
-          workspaces,
-          selectedWorkspace: workspaces.find((item) => item?.is_selected === true) ?? null,
+          ...billing,
         };
       } finally {
         await session.close();

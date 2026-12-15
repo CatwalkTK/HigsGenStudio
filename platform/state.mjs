@@ -25,7 +25,7 @@ export const makeId = (prefix) => `${prefix}_${randomUUID()}`;
 export const emptyState = () => {
   const createdAt = now();
   return {
-    version: 4,
+    version: 3,
     revision: 0,
     createdAt,
     updatedAt: createdAt,
@@ -35,7 +35,7 @@ export const emptyState = () => {
 
 export const normalizeState = (value) => {
   const state = value && typeof value === 'object' ? structuredClone(value) : emptyState();
-  state.version = 4;
+  state.version = 3;
   state.revision = Number.isSafeInteger(state.revision) ? state.revision : 0;
   state.createdAt ||= now();
   state.updatedAt ||= state.createdAt;

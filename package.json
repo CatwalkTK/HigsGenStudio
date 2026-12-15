@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node ui/server.mjs",
+    "start": "node --env-file-if-exists=.env ui/server.mjs",
     "test": "node --test",
     "test:integration": "node --test test/http-api.integration.test.mjs test/postgres.integration.test.mjs",
     "test:e2e": "node e2e/browser-smoke.mjs",
@@ -20,7 +20,7 @@
     "playwright": "^1.62.1"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "dependencies": {
     "@higgsfield/cli": "1.1.23",
